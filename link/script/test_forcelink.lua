@@ -607,7 +607,8 @@ local function armTrack(name, on)
 end
 mpc.tracks.normalTracks = {[0] = armTrack("A", true), [1] = armTrack("B", false), [2] = armTrack("C", false)}
 local function armed() local s = "" for i = 0, 2 do s = s .. (mpc.tracks.normalTracks[i].RecArm.value and "1" or "0") end return s end
-N(0, 0x03); N(0, 96 + 1)
+calls = {}; N(0, 0x03); N(0, 96 + 1)
+check("MATRIX: a track pick selects the track on the Live III", has(calls, "SelectTrack 1"))
 check("arm: a track pick in MATRIX leaves the arm alone", armed() == "100")
 N(0, 0x75)
 check("arm: entering STEP SEQ arms the track the Force picked", armed() == "010")
@@ -618,6 +619,130 @@ check("arm: picking a track that does not exist keeps the arm", armed() == "001"
 mpc.tracks.normalTracks[0].RecArm.value = true
 N(0, 96 + 1)
 check("arm: with two tracks armed nothing moves", armed() == "101")
+
+-- independent STEP SEQ: the Force's own track through flsurf's seq page; MPC's selection is not moved
+do
+local function tr(name, kind, armedOn)
+    local x = armTrack(name, armedOn); x.Type = prop(kind); x.Colour = prop(0x0080FF); return x
+end
+mpc.tracks.normalTracks = {[0] = tr("A", "Plugin", true), [1] = tr("B", "Plugin", false)}
+mpc.tracks.currentTrack.Index = prop(0)
+mpc.tracks.currentTrack.Name = prop("A")
+local function cmd(c) return string.char(0x7D, 0x46) .. c end
+local function seq(line) ForceLink.HandleMIDISysex(string.char(0x7D, 0x54) .. line) end
+local selects, triggers = 0, {}
+aperture_SelectTrack_calls = 0
+local oldSel = mpc.clipMatrix.SelectTrack
+mpc.clipMatrix.SelectTrack = function() selects = selects + 1 end
+N(0, 0x03); N(0, 96 + 0)                                          -- MATRIX, Force on track 1
+seq("avail 1"); seq("drum 0 0"); seq("drum 1 1")
+sent = {}; selects = 0
+N(0, 96 + 1); N(0, 0x75)                                          -- pick track 2 in MATRIX, then STEP SEQ
+check("indep: STEP SEQ shows the Force's track on flsurf's page", has(sent, cmd("seq show 1 ")))
+check("indep: MPC's track selection is not moved", selects == 0)
+check("indep: the arm stays on MPC's track", armed == nil or (mpc.tracks.normalTracks[0].RecArm.value and not mpc.tracks.normalTracks[1].RecArm.value))
+check("indep: lane notes and automatic drum / melodic are sent", has(sent, cmd("seq lanes ")) and has(sent, cmd("seq kind auto")))
+check("indep: no audition while another track is armed", has(sent, cmd("seq audition 0")))
+check("indep: a drum plugin not on MPC's current track gets the patch's red lanes", has(sent, cmd("seq colours fe0000 fe0000")))
+sent = {}; ForceLink.HandleTimer()
+check("indep: an unchanged page is not resent every tick", not has(sent, cmd("seq show")))
+sent = {}; mpc.tracks.currentTrack.Index.value = 0; ForceLink.HandleTimer(); N(0, 0x73)
+check("indep: RIGHT pages the flsurf page", has(sent, cmd("seq page 1")))
+sent = {}; N(0, 96 + 0)
+check("indep: a track pick moves only the Force", has(sent, cmd("seq show 0 ")) and selects == 0)
+check("indep: its own armed track may sound", has(sent, cmd("seq audition 1")))
+check("indep: melodic lanes: a root in the track colour, the next note dim white", has(sent, cmd("seq colours 0080ff 323232")) or has(sent, cmd("seq colours 323232")))
+sent = {}; N(0, 0x70)
+check("indep: UP sends the lanes an octave up", has(sent, cmd("seq lanes 6")))
+N(0, 0x71)
+sent = {}; N(0, 96 + 1); N(0, 0x31); N(0, 0x75); ForceLink.HandleMIDINoteOff(0, 0x31, 0)
+check("indep: SHIFT + STEP SEQ sets the Force's track by hand", has(sent, cmd("seq kind melodic")))
+mpc.clipMatrix.HasClip = function() return true end
+mpc.clipMatrix.ClipIsPlaying = function() return false end
+mpc.clipMatrix.ClipIsRecording = function() return false end
+mpc.clipMatrix.ClipIsStopped = function() return true end
+mpc.clipMatrix.TriggerClip = function(c, r) triggers[#triggers + 1] = c .. "," .. r end
+mpc.sequencer.Playing = prop(true)
+seq("made 1 3")
+check("indep: a clip made by the first note is launched (same row number as the bridge)", triggers[1] == "1,3")
+seq("row 1 0"); N(0, 0x75)
+check("indep: the sequence row is never launched", #triggers == 1)
+seq("row 1 2"); N(0, 0x75)
+check("indep: STEP SEQ again launches the shown clip", triggers[2] == "1,2")
+local oldRow = mpc.clipMatrix.GetSelectedClipRow
+mpc.clipMatrix.GetSelectedClipRow = function() return 3 end
+N(0, 0x03); sent = {}; N(0, 0x75)
+check("indep: MPC's selected clip row is asked for as it is", has(sent, cmd("seq show 1 3 ")))
+mpc.clipMatrix.GetSelectedClipRow = oldRow
+do  -- an empty slot selected on the page's track: STEP SEQ makes the clip there and launches it
+local cm = mpc.clipMatrix
+local old = {cm.GetSelectedClipColumn, cm.GetSelectedClipRow, cm.HasClip, cm.CreateClip, cm.SelectClip}
+local made, have = {}, {}
+cm.GetSelectedClipColumn = function() return 1 end
+cm.GetSelectedClipRow = function() return 4 end
+cm.HasClip = function(c, r) return have[c .. "," .. r] == true end
+cm.CreateClip = function(c, r) made[#made + 1] = c .. "," .. r; have[c .. "," .. r] = true; return true end
+cm.SelectClip = function() end
+N(0, 0x03); N(0, 96 + 1); triggers = {}; sent = {}; N(0, 0x75)
+check("indep: STEP SEQ on a selected empty slot makes the clip", made[1] == "1,4" and #made == 1)
+check("indep: ... launches it and shows that row", triggers[1] == "1,4" and has(sent, cmd("seq show 1 4 ")))
+have = {}; made, triggers = {}, {}; N(0, 0x75)
+check("indep: STEP SEQ again with the slot empty makes and launches it", made[1] == "1,4" and triggers[1] == "1,4")
+have = {}; made, triggers = {}, {}; mpc.sequencer.Playing.value = false; N(0, 0x75)
+check("indep: stopped, the new clip waits", made[1] == "1,4" and #triggers == 0)
+mpc.sequencer.Playing.value = true
+cm.GetSelectedClipColumn = function() return 0 end
+have = {}; made = {}; N(0, 0x75)
+check("indep: another track's empty slot is left alone", #made == 0)
+cm.GetSelectedClipColumn, cm.GetSelectedClipRow, cm.HasClip, cm.CreateClip, cm.SelectClip = table.unpack(old)
+end
+do  -- both on the same track while another is armed: the arm moves there, once
+local a, b = mpc.tracks.normalTracks[0].RecArm, mpc.tracks.normalTracks[1].RecArm
+a.value, b.value = true, false
+mpc.tracks.currentTrack.Index.value = 0; ForceLink.HandleTimer(); N(0, 96 + 1)
+check("indep: a pick away from the Live III's track leaves the arm", a.value and not b.value)
+sent = {}; mpc.tracks.currentTrack.Index.value = 1; ForceLink.HandleTimer(); ForceLink.HandleTimer()
+check("indep: the Live III selecting the page's track moves the arm to it", b.value and not a.value)
+check("indep: ... and the lane pads may sound", has(sent, cmd("seq audition 1")))
+a.value, b.value = true, false; ForceLink.HandleTimer(); ForceLink.HandleTimer()
+check("indep: an arm set by hand afterwards stays", a.value and not b.value)
+N(0, 0x03); N(0, 0x75)
+check("indep: opening the page on the selected track takes the arm", b.value and not a.value)
+a.value, b.value = true, false; mpc.tracks.currentTrack.Index.value = 0; ForceLink.HandleTimer(); N(0, 96 + 0)
+end
+do  -- double press of a track button selects it on the Live III; a single press never does
+local clock, dev = 10000, nil
+dev = ForceLink; local oldNow = dev.timer.Now
+dev.timer.Now = function() return clock end
+N(0, 0x03); N(0, 0x75); clock = clock + 1000; selects = 0; N(0, 96 + 1)
+check("indep: one press leaves the Live III where it is", selects == 0)
+clock = clock + 900; N(0, 96 + 1)
+check("indep: two slow presses too", selects == 0)
+clock = clock + 200; sent = {}; N(0, 96 + 1)
+check("indep: a double press selects the track on the Live III", selects == 1 and not has(sent, cmd("seq off")))
+clock = clock + 100; N(0, 96 + 1)
+check("indep: a third quick press starts over", selects == 1)
+clock = clock + 100; N(0, 96 + 0)
+check("indep: quick presses of two different buttons are not a double", selects == 1)
+clock = clock + 100; N(0, 96 + 5); clock = clock + 100; N(0, 96 + 5)
+check("indep: a double press on a track that does not exist does nothing", selects == 1)
+dev.timer.Now = oldNow
+end
+sent = {}; N(0, 0x03)
+check("indep: leaving the page hands the pads back", has(sent, cmd("seq off")))
+sent = {}; N(0, 0x75); seq("avail 0")
+check("indep: a lost bridge closes the page", has(sent, cmd("seq off")))
+selects = 0; N(0, 0x75)
+check("indep: without the bridge STEP SEQ selects the track in MPC as before", selects == 1)
+N(0, 0x03)
+mpc.clipMatrix.SelectTrack = oldSel
+mpc.tracks.currentTrack.Type = prop("Drum")
+N(0, 0x04)                                                        -- NOTE on a drum track
+sent = {}; N(0, 0x03)                                             -- back to MATRIX
+local last
+for _, m in ipairs(sent) do if tostring(m):find("notemap", 1, true) then last = m end end
+check("MATRIX after drum NOTE: the last pad layout flsurf gets is off", last == cmd("notemap off"))
+end
 
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)

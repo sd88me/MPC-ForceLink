@@ -34,7 +34,7 @@ local PASS = {[0x34] = "select", [0x7A] = "copy", [0x26] = "delete", [0x76] = "a
               [0x00] = "navigate", [0x05] = "master", [0x36] = "inc", [0x37] = "dec", [0x31] = "shift"}
 -- The 8 buttons under the track-select row work like the real Force's: MUTE / SOLO / REC ARM / CLIP STOP pick what they do
 local lowerMode = "clipStop"
-local forceTrack        -- the track the Force has selected (global column); in MATRIX it does not move MPC's selection
+local forceTrack        -- the track the Force has selected (global column); only the independent STEP SEQ leaves MPC's alone
 -- A dialog on the MPC's screen (New Project, ...): project-scoped native calls can then abort MPC in a way pcall cannot
 -- catch (COMMUNITY C6), so the Force's pads and buttons do nothing but SHIFT and the transport until it is closed.
 local function popupOpen()
@@ -178,6 +178,7 @@ local function clipStatus(col, row)
 end
 
 local function paintPad(col, row)
+    if mode ~= "matrix" then return end                 -- clip listeners fire on every page: only MATRIX shows clips
     local idx = row * 8 + col
     local r, g, b = 0, 0, 0
     local status, gc, gr = clipStatus(col, row)
@@ -246,6 +247,9 @@ end
 -- once seen otherwise stays melodic until its name or preset changes.
 -- Neither rule is reliable (an 8W8 track read before its plugin loaded stayed melodic), so SHIFT + STEP SEQ sets it by hand.
 local padSeen = {melodic = {}, set = {}}   -- melodic[track/preset] = true; set[track name] = the hand choice; last = logged
+-- STEP SEQ on the Force's own track (flsurf's "seq" page through the Clip Bridge; see "independent STEP SEQ" below):
+-- avail = flsurf reached the bridge; on = the page is shown; drum[col] = the bridge's answer by plugin name
+local indep = {avail = false, on = false, drum = {}, sent = {}}
 local function isDrumTrack()
     local ok, t = pcall(function() return mpc.tracks.currentTrack.Type.value end)
     if not (ok and type(t) == "string") then return false end
@@ -258,6 +262,8 @@ local function isDrumTrack()
     local key = prop("Name") .. "/" .. prop("PluginPresetName")
     local hand = padSeen.set[prop("Name")]
     if hand ~= nil then return hand end
+    local ci = tonumber(prop("Index"))             -- the plugin's name, read by the Clip Bridge: one of the drum layout patches?
+    if ci and indep.drum[math.floor(ci)] ~= nil then return indep.drum[math.floor(ci)] end
     if not padSeen.melodic[key] then           -- each call costs ~3 ms: stop at the first hidden pad, none once known melodic
         for i = 1, 16 do
             local okv, v = pcall(pads.IsPadVisible, i)
@@ -571,6 +577,7 @@ local function pollEvents()
 end
 
 function ForceLink.HandleMIDISysex(b)
+    if type(b) == "string" and b:byte(1) == 0x7D and b:byte(2) == 0x54 then return indep.heard(b:sub(3)) end   -- flsurf's seq page
     if type(b) ~= "string" or b:byte(1) ~= 0x7D or b:byte(2) ~= 0x53 then return end
     -- undo stepsnap's escaping (7E, byte ~ 0x40): MPC builds a Lua literal from the bytes, so some must not travel raw
     b = b:gsub("\x7E(.)", function(c) return string.char(c:byte() ~ 0x40) end)
@@ -668,6 +675,7 @@ local function paintStepSnap()
 end
 
 local function paintStep()
+    if indep.on then return end                                       -- flsurf paints the pads
     if not snapMode then return paintStepLegacy() end
     if snapSupported() then return paintStepSnap() end
     for p = 0, 63 do setPad(p, 6, 6, 6) end                           -- not a drum track in bank A: nothing to edit here
@@ -900,7 +908,8 @@ local function paintButtons()
         local gi = trackOf(i)
         local cur = mpc.tracks and mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
         -- a track picked on the Live III wins over an older pick on the Force (else NOTE / STEP SEQ jumped MPC back to it)
-        if cur and (forceTrack == nil or mode ~= "matrix" or cur.value ~= lastMpcTrack) then forceTrack = cur.value end
+        -- the independent STEP SEQ page keeps the Force's own track, whatever the Live III picks
+        if cur and (forceTrack == nil or not indep.on and (mode ~= "matrix" or cur.value ~= lastMpcTrack)) then forceTrack = cur.value end
         if cur then lastMpcTrack = cur.value end
         local sel = forceTrack == gi
         local exists = ncols ~= nil and gi < ncols and mpc.tracks and mpc.tracks.normalTracks and mpc.tracks.normalTracks[gi] ~= nil
@@ -931,10 +940,11 @@ local function paintButtons()
     if aperture then
         local function can(p) return p and p.value and 1 or 0 end
         if mode == "step" then                               -- STEP SEQ: UP / DOWN = octave (melodic tracks)
-            local o = padSeen.drum and 0 or 1
+            local o
+            if indep.on then o = indep.isDrum() and 0 or 1 else o = padSeen.drum and 0 or 1 end
             setLed(BTN.up, o); setLed(BTN.down, o)
         else setLed(BTN.up, can(aperture.CanMoveUp)); setLed(BTN.down, can(aperture.CanMoveDown)) end
-        setLed(BTN.left, can(aperture.CanMoveLeft)); setLed(BTN.right, can(aperture.CanMoveRight))
+        if not indep.on then setLed(BTN.left, can(aperture.CanMoveLeft)); setLed(BTN.right, can(aperture.CanMoveRight)) end
     end
 end
 
@@ -978,8 +988,13 @@ local function contextChanged()
     pendingDel, pendingTaps, stepCache, heldPads = {}, {}, {}, {}
     pairIndex = 0
     padCache = {}
-    armedClip = nil
+    if not indep.on then armedClip = nil end                          -- the page's armed clip is not MPC's selection
     local pl = mpc.sequencer and mpc.sequencer.Playing
+    if indep.on then                                                  -- the page does not follow MPC's selection
+        local cur = mpc.tracks and mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
+        if cur and cur.value ~= indep.cur then indep.arm() end
+        return true
+    end
     if mode == "step" and not (pl and pl.value) then launchSelectedClip() end   -- stopped: arm the newly selected clip instead
     if mode == "step" and snapMode then sendView(true); pollEvents() end
     if mode == "step" and applyLanesRef then applyLanesRef() end
@@ -988,6 +1003,7 @@ end
 
 local function paintAll()
     if mode == "note" then return paintNote() end
+    if indep.on then return paintButtons() end                        -- the track row shows the Force's track
     if mode == "step" then return paintStep() end
     for row = 0, 7 do for col = 0, 7 do paintPad(col, row) end end
     paintButtons()
@@ -1000,8 +1016,8 @@ local function mapPads(toNotes)
         for n = 36, PAD0 + PADS - 1 do if m.script.RemoveNoteToScript then m.script.RemoveNoteToScript(9, n) end end
         mapNoteLayout(isDrumTrack())
     else
-        text("notemap off")
-        if noteDrum then mapNoteLayout(false) end
+        if noteDrum then mapNoteLayout(false) end    -- removes the drum pad mappings, but also sends flsurf a melodic layout
+        text("notemap off")                          -- so this comes after it, or the pads go on playing notes
         if noteDrum == false and m.script.RemoveNoteToScript then
             for n = PAD0, PAD0 + PADS - 1 do m.script.RemoveNoteToScript(15, n) end
         end
@@ -1058,13 +1074,21 @@ end
 local function setMode(newMode)
     if newMode == mode then return end
     if mode == "step" then clearLanes() end                       -- before NOTE's own notemap command
+    if indep.on then indep.leave() end
+    if newMode == "step" and forceTrack == nil then
+        local cur = mpc.tracks and mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
+        forceTrack = cur and cur.value
+    end
+    local own = newMode == "step" and indep.avail and forceTrack ~= nil     -- the Force's own track: MPC stays where it is
     if (newMode == "note") ~= (mode == "note") then mapPads(newMode == "note") end
     mode = newMode
     armedClip = nil
-    if mode ~= "matrix" then selectInMpc(forceTrack); followArm(forceTrack) end           -- these pages play / edit MPC's current track
-    if mode == "step" then ensureClip(); launchSelectedClip() end
+    if mode ~= "matrix" and not own then selectInMpc(forceTrack); followArm(forceTrack) end           -- these pages play / edit MPC's current track
+    if mode == "step" and not own then ensureClip(); launchSelectedClip() end
     snapMode = false
-    if mode == "step" and snap.on and snapSupported() then
+    if own then
+        indep.enter()
+    elseif mode == "step" and snap.on and snapSupported() then
         snapMode = true
         -- the real-data page needs MPC in a pad mode, not its own step mode (there its pads are step buttons and
         -- its pad lights step lights): leave the mode alone, and start the conversation with the library
@@ -1168,6 +1192,7 @@ end
 
 -- SHIFT + STEP SEQ: the selected plugin track is a drum track / a melodic one, whatever MPC's pads report
 local function toggleDrum()
+    if indep.on then return indep.toggleDrum() end
     local ok, name, kind = pcall(function() local t = mpc.tracks.currentTrack; return tostring(t.Name.value), tostring(t.Type.value) end)
     if not (ok and kind:lower():find("plugin")) then return end
     local drum = not isDrumTrack()
@@ -1178,12 +1203,15 @@ end
 
 -- Octave on melodic tracks, as on the real Force: SHIFT + lower-row button 7 = down, 8 = up (NOTE and STEP SEQ share it)
 local function octave(up)
-    if isDrumTrack() or (mode ~= "note" and mode ~= "step") then return false end
+    local drum
+    if indep.on then drum = indep.isDrum() else drum = isDrumTrack() end
+    if drum or (mode ~= "note" and mode ~= "step") then return false end
     local nb = keyBase + (up and 12 or -12)
     if nb < 0 or nb + 7 + 35 > 127 then return true end
     keyBase = nb
     heldPads = {}
-    if mode == "note" then text(melodicMapCommand()); paintNote()
+    if indep.on then indep.send()
+    elseif mode == "note" then text(melodicMapCommand()); paintNote()
     else
         if snap.on then sendView(true); pollEvents() end
         applyLanes()
@@ -1199,6 +1227,7 @@ end
 local function move(dir)
     if mode == "step" then                                   -- STEP SEQ: LEFT / RIGHT page through bar pairs
         if dir == "up" or dir == "down" then octave(dir == "up"); return end
+        if indep.on then text("seq page " .. (dir == "left" and -1 or 1)); return end
         if dir == "left" and pairIndex > 0 then pairIndex = pairIndex - 1 end
         local limit = useSnap() and snapPairs() or math.ceil(numBars() / 2)
         if dir == "right" and pairIndex + 1 < limit then pairIndex = pairIndex + 1 end
@@ -1372,6 +1401,7 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
         elseif note == BTN.note and shift then probeScale()
         elseif note == BTN.note then setMode("note")
         elseif note == BTN.step and shift then toggleDrum()
+        elseif note == BTN.step and indep.on then indep.again()
         elseif note == BTN.step and mode == "step" then       -- STEP SEQ again: a clip for the track now selected
             ensureClip(); launchSelectedClip()
             if snapMode then sendView(true); pollEvents() end
@@ -1409,10 +1439,11 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
             if heldBtn[0x7A] then duplicateScene(note - LAUNCH0)
             elseif aperture then aperture.TriggerRow(note - LAUNCH0) end
         elseif note >= TRACKSEL0 and note < TRACKSEL0 + 8 then
+            if indep.on then return indep.pick(trackOf(note - TRACKSEL0)) end
             forceTrack = trackOf(note - TRACKSEL0)
-            if mode ~= "matrix" and aperture then             -- NOTE / STEP SEQ act on MPC's track
+            if aperture then
                 aperture.SelectTrack(note - TRACKSEL0)
-                followArm(forceTrack)
+                if mode ~= "matrix" then followArm(forceTrack) end     -- NOTE / STEP SEQ play and edit this track
             end
         elseif note >= TRACKARM0 and note < TRACKARM0 + 8 then
             local c = note - TRACKARM0
@@ -1482,6 +1513,192 @@ local function checkStateOne()
     end
 end
 
+-- ---- independent STEP SEQ -------------------------------------------------------------------------------------------
+-- flsurf (on the Live III) shows and edits the clip of the Force's track through the Clip Bridge: it owns the 64 pads
+-- while the page is on. Here: which track, its colour, the lane notes, drum / melodic, whether lane pads may sound, and
+-- the buttons. MPC's own selection is never moved from this page.
+local function trackProp(col, name)
+    local ok, v = pcall(function() return mpc.tracks.normalTracks[col][name].value end)
+    if ok then return v end
+end
+function indep.isDrum()
+    local name = tostring(trackProp(forceTrack, "Name") or "")
+    if padSeen.set[name] ~= nil then return padSeen.set[name] end
+    local kind = tostring(trackProp(forceTrack, "Type") or ""):lower()
+    return kind:find("drum") ~= nil or indep.drum[forceTrack] == true
+end
+-- lane pads play through MPC only when what they play would reach the Force's track: it is the one armed track, or
+-- nothing is armed and MPC's current track is it
+local function canAudition()
+    local armed, mine = 0, false
+    for n = 0, 127 do
+        local name = trackProp(n, "Name")
+        if not name or name == "" then break end
+        if trackProp(n, "RecArm") then armed = armed + 1; if n == forceTrack then mine = true end end
+    end
+    if armed > 0 then return armed == 1 and mine end
+    local cur = mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
+    return cur ~= nil and cur.value == forceTrack
+end
+local function once(key, cmd, again)
+    if again or indep.sent[key] ~= cmd then indep.sent[key] = cmd; text(cmd) end
+end
+local function drumPads(on)                    -- drum audition: channel-15 note 36 + lane plays MPC's pad `lane`
+    if on == (indep.pads or false) then return end
+    local m = dev.mappings.pads
+    for l = 0, 15 do
+        if on then m.AddNoteToVirtualPad(14, 36 + l, l)
+        elseif m.RemoveNoteToVirtualPad then m.RemoveNoteToVirtualPad(14, 36 + l) end
+    end
+    indep.pads = on
+end
+-- the lane pads as NOTE mode colours them: melodic, the root notes in the track colour and the others dim white; drum,
+-- the pad colours (readable for MPC's current track only: remembered by track name; else the drum patch's red)
+function indep.colours(drum, tr, tg, tb)
+    local name = tostring(trackProp(forceTrack, "Name") or "")
+    local cur = mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
+    local here = cur ~= nil and cur.value == forceTrack
+    local plugin = tostring(trackProp(forceTrack, "Type") or ""):lower():find("plugin") ~= nil
+    indep.padCols = indep.padCols or {}
+    local seen = indep.padCols[name] or {}
+    indep.padCols[name] = seen
+    local out = {}
+    for l = 0, 15 do
+        local r, g, b = 50, 50, 50
+        if drum then
+            if here then
+                local pr, pg, pb = padRGB(l)
+                if pr + pg + pb > 0 then seen[l] = {pr, pg, pb} end
+            end
+            if seen[l] then r, g, b = seen[l][1], seen[l][2], seen[l][3]
+            elseif plugin then r, g, b = 254, 0, 0
+            else r, g, b = tr, tg, tb end
+        else
+            local n = inScaleMode() and degreeNote(l) or keyBase + l
+            if n % 12 == rootClass() then r, g, b = tr, tg, tb end
+        end
+        out[l + 1] = string.format("%02x%02x%02x", r, g, b)
+    end
+    return "seq colours " .. table.concat(out, " ")
+end
+-- when the Live III is on the page's track too, the single record arm goes to it (the lane pads play the armed track).
+-- Only as the page or either selection changes, so an arm set by hand afterwards stays; another track: left alone.
+function indep.arm()
+    local cur = mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
+    indep.cur = cur and cur.value
+    if indep.cur == forceTrack then followArm(forceTrack) end
+end
+function indep.send(again)
+    if not indep.on then return end
+    local r, g, b = argb(trackProp(forceTrack, "Colour"))
+    if r + g + b == 0 then r, g, b = 160, 160, 160 end
+    once("show", string.format("seq show %d %d %d %d %d", forceTrack, indep.pref, r // 2, g // 2, b // 2), again)
+    local notes = {}
+    for l = 0, 15 do notes[l + 1] = math.max(0, math.min(127, inScaleMode() and degreeNote(l) or keyBase + l)) end
+    once("lanes", "seq lanes " .. table.concat(notes, " "), again)
+    local hand = padSeen.set[tostring(trackProp(forceTrack, "Name") or "")]
+    once("kind", "seq kind " .. (hand == nil and "auto" or hand and "drum" or "melodic"), again)
+    local drum = indep.isDrum()
+    once("colours", indep.colours(drum, r, g, b), again)
+    local audible = canAudition()
+    drumPads(audible and drum)
+    once("audition", "seq audition " .. (audible and 1 or 0), again)
+end
+-- the clip row asked for first: the row selected in MPC (mpc.clipMatrix and the bridge number rows alike: 0 is the
+-- sequence, clips are 1 up)
+local function preferredRow()
+    local cm = mpc.clipMatrix
+    local row = cm and cm.GetSelectedClipRow and call(cm.GetSelectedClipRow)
+    return type(row) == "number" and row >= 1 and row or 1
+end
+-- as STEP SEQ always has: an empty slot selected in MPC on the page's track gets a new clip, launched (or armed for the
+-- next PLAY when stopped). Returns true when it made one.
+function indep.newClip()
+    local cm = mpc.clipMatrix
+    if popupOpen() or not (cm and cm.GetSelectedClipColumn and cm.CreateClip and cm.HasClip) then return false end
+    local col, row = call(cm.GetSelectedClipColumn), call(cm.GetSelectedClipRow)
+    if col ~= forceTrack or type(row) ~= "number" or row < 1 or call(cm.HasClip, col, row) then return false end
+    ensureClip()
+    if not call(cm.HasClip, col, row) then return false end
+    launchSelectedClip()
+    return true
+end
+-- STEP SEQ pressed on the page: a new clip for a selected empty slot, else start the shown one
+function indep.again()
+    if not indep.newClip() then return indep.launch() end
+    indep.pref, indep.row = preferredRow(), nil
+    indep.send()
+end
+function indep.enter()
+    indep.on, indep.sent, indep.row = true, {}, nil
+    indep.newClip()
+    indep.pref = preferredRow()
+    indep.arm()
+    indep.send()
+    print("ForceLink: independent STEP SEQ on track " .. forceTrack)
+end
+function indep.leave()
+    indep.on, indep.tapCol = false, nil
+    text("seq off")
+    drumPads(false)
+    padCache = {}
+end
+local DOUBLE_MS = 400
+local function nowMs()
+    local ok, t = pcall(function() return dev.timer.Now() end)
+    return ok and type(t) == "number" and t or ticks * 250
+end
+-- a track button on the page: one press moves only the Force; a second press of it right after selects the track on the
+-- Live III too (the record arm then follows, indep.arm)
+function indep.pick(col)
+    local name = col and trackProp(col, "Name")
+    if not name or name == "" then return end
+    local now = nowMs()
+    local double = col == indep.tapCol and now - indep.tapAt <= DOUBLE_MS
+    indep.tapCol, indep.tapAt = not double and col or nil, now
+    if double then return selectInMpc(col) end
+    forceTrack, indep.sent, indep.row = col, {}, nil
+    indep.arm()
+    indep.send()
+    paintAll()
+end
+-- the page's clip started (STEP SEQ pressed again, or the first note made it): MPC's own launch, only while playing
+function indep.launch()
+    local cm, pl = mpc.clipMatrix, mpc.sequencer and mpc.sequencer.Playing
+    local row = indep.row                                   -- row 0 is the sequence: never launched from here
+    if popupOpen() or not (pl and pl.value and cm and cm.TriggerClip and row and row >= 1) then return end
+    if not clipLaunchable(cm, forceTrack, row) then return end
+    local ok, err = pcall(cm.TriggerClip, forceTrack, row)
+    print(string.format("ForceLink: independent STEP SEQ launches clip %d,%d: %s %s", forceTrack, row, tostring(ok), tostring(err)))
+end
+function indep.toggleDrum()
+    local name = tostring(trackProp(forceTrack, "Name") or "")
+    if name == "" then return end
+    local drum = not indep.isDrum()
+    padSeen.set[name] = drum
+    print("ForceLink: track '" .. name .. "' set by hand: " .. (drum and "drum" or "melodic"))
+    tui("Force: " .. name .. " = " .. (drum and "drum pads" or "melodic"))
+    indep.send()
+end
+-- flsurf's lines (plain text: no byte MPC cannot pass to a script, FINDINGS 36)
+function indep.heard(line)
+    local what, a, b = line:match("^(%a+) (%d+) ?(%d*)$")
+    a, b = tonumber(a), tonumber(b)
+    if what == "avail" then
+        if indep.avail ~= (a == 1) then print("ForceLink: Clip Bridge " .. (a == 1 and "available" or "not available")) end
+        indep.avail = a == 1
+        if indep.on then
+            if indep.avail then indep.sent = {}; indep.send() else setMode("matrix"); tui("Clip Bridge gone: STEP SEQ closed") end
+        end
+    elseif what == "drum" and b then
+        indep.drum[a] = b == 1
+        if indep.on then indep.send() end
+    elseif (what == "row" or what == "made") and b and indep.on and a == forceTrack then
+        indep.row = b
+        if what == "made" then indep.launch() end
+    end
+end
+
 function ForceLink.HandleTimer()
     blinkOn = not blinkOn
     ticks = ticks + 1
@@ -1506,6 +1723,7 @@ function ForceLink.HandleTimer()
         table.remove(pendingRelease, i)
     end
     contextChanged()
+    if indep.on then indep.send(ticks % 16 == 0) elseif not indep.avail and ticks % 20 == 2 then text("seq hello") end
     for key, at in pairs(pendingDel) do                -- the library never answered: drop it, the next tap asks again
         if ticks - at > DEL_WAIT then pendingDel[key] = nil; print("ForceLink: no string for " .. key .. ", delete dropped") end
     end
@@ -1649,6 +1867,7 @@ function ForceLink.OnLoad()
     -- flsurf is a separate program and keeps its "pads are notes" setting across an MPC restart: a script that starts in MATRIX
     -- must not inherit NOTE / STEP SEQ's (the Force's pads then played the current track as plain notes)
     text("notemap off")
+    text("seq off")
     if dev.mappings.script.SetHandleSysex then dev.mappings.script.SetHandleSysex(true) end      -- stepsnap's answers
     -- the step sequencer object and its tap / brightness functions (names checked at run time, logged by report())
     stepSeq = mpc.controlSurface.stepSequencer

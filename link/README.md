@@ -52,3 +52,21 @@ Force's `usb-mux` to `external`; `flsurf` (aarch64) then runs on the Live III ag
 (`flsurf -W`) so MAIN + MENU still switches it back to stock (its MPC restarts and the mux returns to `internal`; Wi-Fi is
 needed for that command). `forcelink usb off` goes back to Wi-Fi. Without the cable the Force is dark in USB mode.
 Never leave the mux on `external` with the Force's own MPC running.
+
+## STEP SEQ on the Force's own track (needs the MPC Clip Bridge)
+With [MPC Clip Bridge](https://github.com/stampman3000-jpg/mpc-clip-bridge) installed on the Live III (by stampman3000-jpg;
+MPC 3.10.1.12, its Gen 2 build reports as untested upstream, verified here 2026-11-29), STEP SEQ edits the clip of the
+track picked **on the Force**, and the Live III stays where it is. `flsurf` talks to the bridge (`force-link/flseq.c`):
+it shows and edits the clip, the script picks the track, lanes and page.
+- On this page the track buttons pick only the Force's track (in MATRIX and NOTE they also select it on the Live III).
+  Press a track button twice quickly to select that track on the Live III from this page.
+  LEFT / RIGHT page two bars; UP / DOWN (or SHIFT + lower 7 / 8) change octave.
+- The playing clip of the track is shown, else the row selected on the Live III. With an empty slot of that track
+  selected, STEP SEQ makes a clip there and launches it (stopped: it starts with the next PLAY). Otherwise STEP SEQ again
+  launches the shown clip while MPC plays.
+- Drum tracks and the plugins of mpc-vst-plugins' [16-pad drum layout](https://github.com/open-mpc/mpc-vst-plugins/tree/main/tools/mpc_patch)
+  get drum lanes by plugin name (the list in `flseq.c` follows that patch's table). SHIFT + STEP SEQ overrides it.
+- Lane pads sound only when the Force's track is the one armed track (or nothing is armed and it is MPC's track). With the
+  Live III on the same track and one other track armed, the arm moves to it (when the page opens or a selection changes).
+- No playhead on this page yet. Without the bridge STEP SEQ works as before, on MPC's current track.
+

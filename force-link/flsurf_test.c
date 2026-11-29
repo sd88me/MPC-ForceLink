@@ -65,6 +65,16 @@ int main(void) {
     const uint8_t lvw[] = {0x9F, 114, 0x10, 0x9E, 62, 8, 0x9F, 93, 0x7F, 0x9E, 62, 127, 0x8F, 93, 0x00, 0x8E, 62, 0};
     expect("lanes: level pads play the selected lane at the level", lv, sizeof lv, lvw, sizeof lvw);
     note_layout = 0;
+    // the sequencer page: while shown the pads are flseq's (not passed to the script), buttons still pass
+    {
+        const char *show = "\xf0\x7d\x46seq show 1 1 0 64 127\xf7", *hide = "\xf0\x7d\x46seq off\xf7";
+        down_msg(NULL, (const uint8_t *)show, strlen(show));
+        const uint8_t sp[] = {0x99, 54, 0x7F, 0xA9, 54, 0x10, 0x89, 54, 0x00, 0x90, 0x52, 0x7F};
+        const uint8_t spw[] = {0x90, 0x52, 0x7F};
+        expect("seq page shown: pads kept, buttons pass", sp, sizeof sp, spw, sizeof spw);
+        down_msg(NULL, (const uint8_t *)hide, strlen(hide));
+        expect("seq off: pads pass again", sp, sizeof sp, sp, sizeof sp);
+    }
     puts(fails ? "FAILURES" : "ALL OK");
     return fails != 0;
 }

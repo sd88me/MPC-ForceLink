@@ -639,3 +639,9 @@ With track 1 armed and track 2 selected from the script (`aperture.SelectTrack`)
 still played track 1: selecting a track from a script did not move the arm (the MPC's multi-record button showed off).
 `mpc.tracks.normalTracks[i].SetRecArm(bool)` (dot call) works and reads back at once through `.RecArm.value`. ForceLink
 moves the arm to the picked track when exactly one track is armed; the user confirmed the pads then follow.
+
+## 40. Script clip rows: row 0 is the track's sequence (arrangement), clips are 1 up (2026-11-30, device, Live III 3.10.1.12)
+`mpc.clipMatrix.GetSelectedClipRow()` and `TriggerClip(col, row)` number rows like the MPC Clip Bridge: 0 = the Main /
+Sequence slot, 1 up = Clip Matrix slots. The selected row read by the script matched the bridge's `sel_row` (1, and 0
+with the arrangement selected). `TriggerClip(1, 0)`, meant as "the first clip", returned true and switched track 2 to
+its Arrangement (bridge `seq_mode=1`), leaving the clip stopped. Don't convert between the two numberings.

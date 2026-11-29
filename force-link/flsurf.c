@@ -23,6 +23,7 @@
 #include "flcmd.h"
 #include "combo.h"
 #include "flswitch.h"
+#include "flseq_run.h"
 
 #define F_SHIFT 0x03   /* MATRIX = the Force's MAIN (held button; name kept from SHIFT) */
 #define F_MENU 0x02
@@ -102,6 +103,17 @@ static int scale_note(int fb, int col) {
 static int aud_note = -1, aud_vel, aud_on;
 static long long aud_off_ms;
 
+// "seq ..." from the script: the STEP SEQ page of any track, through the Clip Bridge on this machine (flseq.h). While it
+// is shown ("seq show" .. "seq off") the 64 pads are flseq's: their presses go to it and its colours to the controller.
+static int seq_on;
+static int seq_sent[64], seq_led[2];          // what the controller shows of the page (-1: unknown, send it)
+
+static void seq_command(const char *args) {
+    if (!strncmp(args, "show ", 5) && !seq_on) { seq_on = 1; memset(seq_sent, -1, sizeof seq_sent); seq_led[0] = seq_led[1] = -1; }
+    if (!strcmp(args, "off")) seq_on = 0;
+    seqrun_command(args);
+}
+
 // controller -> client. Sysex from the controller is only replies (heartbeat, identity, config echoes): dropped.
 typedef struct { int in_sysex; uint8_t st, m[2]; int mn; } upfilt_t;
 
@@ -126,6 +138,10 @@ static size_t up_filter(upfilt_t *f, const uint8_t *b, size_t n, uint8_t *out) {
             uint8_t v = f->m[1];
             if (v >= 1 && v <= 63) f->m[1] = 1;
             else if (v >= 65) f->m[1] = 127;
+        }
+        if (seq_on && (f->st == 0x99 || f->st == 0x89 || f->st == 0xA9) && d0 >= 54 && d0 <= 117) {
+            if (f->st != 0xA9) seqrun_pad(d0 - 54, f->st == 0x99 ? f->m[1] : 0);
+            continue;
         }
         if (note_layout == 4 && (f->st == 0x99 || f->st == 0x89 || f->st == 0xA9) && d0 >= 54 && d0 <= 117) {
             int i = d0 - 54, fb = 7 - i / 8, col = i % 8;
@@ -199,6 +215,7 @@ static void down_msg(io_t *io, const uint8_t *m, size_t n) {
             else note_layout = !strcmp(line + 8, "on");
             return;
         }
+        if (!strncmp(line, "seq ", 4)) { seq_command(line + 4); return; }
         if (!strncmp(line, "audition ", 9)) {
             int nn, vv;
             if (sscanf(line + 9, "%d %d", &nn, &vv) == 2 && nn >= 0 && nn < 128) { aud_note = nn; aud_vel = vv < 1 ? 1 : vv > 127 ? 127 : vv; aud_on = 0; }
@@ -207,6 +224,7 @@ static void down_msg(io_t *io, const uint8_t *m, size_t n) {
         fl_cmd(line, send_cb, io);
         return;
     }
+    if (seq_on && n == 12 && m[0] == 0xF0 && m[1] == 0x47 && m[4] == 0x65 && m[7] < 64) return;  // the page owns these pads
     if (n == 3 && m[0] == 0xB0 && m[1] == F_MENU) sw_menu_led = m[2];
     if (m[0] != 0xF0 && (m[0] & 0xF0) <= 0xA0)
         return;                        // notes from MPC (its pad feedback) would be taken as LED commands: drop
@@ -240,6 +258,33 @@ static void sw_action(io_t *io, int r) {
         sw_armed = 0; sw_led(io, 3);
         fprintf(stderr, "switch: to stock (%s)\n", flsw_tell_peer(&sw, "stock") ? "the Live III did not answer" : "the Live III too");
         flsw_run_local(&sw, "stock");
+    }
+}
+
+// the sequencer page to the controller (changed pads only), its lines to the script and its notes to MPC
+static void seq_flush(io_t *io, int cl) {
+    static flseq_out o;
+    seqrun_take(&o);
+    if (cl >= 0) {
+        for (size_t i = 0; i < o.nscript; i += strlen(o.script + i) + 1) {
+            char m[96]; int n = snprintf(m, sizeof m, "\xf0\x7d\x54%s\xf7", o.script + i);
+            if (n > 0 && n < (int)sizeof m && write(cl, m, (size_t)n) < 0) return;
+        }
+        if (o.nmidi && write(cl, o.midi, o.nmidi) < 0) return;
+    }
+    if (!seq_on || !o.active) return;
+    for (int p = 0; p < 64; p++) {
+        int key = o.frame[p][0] << 16 | o.frame[p][1] << 8 | o.frame[p][2];
+        if (seq_sent[p] == key) continue;
+        seq_sent[p] = key;
+        char line[32]; snprintf(line, sizeof line, "pad %d %d %d %d", p, o.frame[p][0], o.frame[p][1], o.frame[p][2]);
+        fl_cmd(line, send_cb, io);
+    }
+    int led[2] = {o.left, o.right};
+    for (int i = 0; i < 2; i++) {
+        if (seq_led[i] == led[i]) continue;
+        seq_led[i] = led[i];
+        uint8_t m[3] = {0xB0, (uint8_t)(0x72 + i), (uint8_t)led[i]}; send_all(io->priv, m, 3);
     }
 }
 
@@ -306,6 +351,7 @@ int main(int argc, char **argv) {
     time_t last_ping = 0;
     if (sw_ready) { combo_init(&sw_combo, F_SHIFT, F_MENU); if (!nolisten) flsw_listen(&sw); fprintf(stderr, "switch: MAIN + MENU ready\n"); }
     unsigned blink = 0;
+    int seq_fd = seqrun_start(getenv("FLSEQ_SOCK") ? getenv("FLSEQ_SOCK") : FLSEQ_SOCK);
     while (!stop) {
         if (sw_ready) {
             int r = combo_tick(&sw_combo, now_ms());
@@ -323,7 +369,10 @@ int main(int argc, char **argv) {
         int c1 = np;
         pfd[np++] = (struct pollfd){ls, POLLIN, 0};
         if (cl >= 0) pfd[np++] = (struct pollfd){cl, POLLIN, 0};
+        int sq = -1;
+        if (seq_fd >= 0) { sq = np; pfd[np++] = (struct pollfd){seq_fd, POLLIN, 0}; }
         poll(pfd, np, aud_note >= 0 ? 40 : 200);
+        if (sq >= 0) { if (pfd[sq].revents & POLLIN) seq_flush(&io, cl); np--; }
         if (lat && cl >= 0 && now_ms() - lat_t >= 5000) {
             struct tcp_info ti; socklen_t tl = sizeof ti; lat_t = now_ms();
             if (getsockopt(cl, IPPROTO_TCP, TCP_INFO, &ti, &tl) == 0)
@@ -351,13 +400,14 @@ int main(int argc, char **argv) {
                 setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
                 if (cl >= 0) close(cl);
                 cl = c; memset(&ds, 0, sizeof ds); memset(&g, 0, sizeof g);
+                seq_command("off"); seqrun_command("hello");
                 fprintf(stderr, "client connected\n");
             }
         }
         if (cl >= 0 && np > c1 + 1 && (pfd[c1 + 1].revents & (POLLIN | POLLHUP | POLLERR))) {
             uint8_t b[1024], gb[1024 + 8];
             ssize_t r = read(cl, b, sizeof b);
-            if (r <= 0) { close(cl); cl = -1; fprintf(stderr, "client gone\n"); continue; }
+            if (r <= 0) { close(cl); cl = -1; seq_command("off"); fprintf(stderr, "client gone\n"); continue; }
             if (raw) { fprintf(stderr, "client %zd:", r); for (ssize_t k = 0; k < r && k < 24; k++) fprintf(stderr, " %02X", b[k]); fputc('\n', stderr); }
             down_feed(&ds, &io, gb, dfu_guard(&g, b, (size_t)r, gb));
         }

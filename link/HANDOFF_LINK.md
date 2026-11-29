@@ -1,6 +1,23 @@
 # Handoff: Force link (link setup; formerly "version B", renamed 2026-10-25)
 
-# LATEST: 2026-11-14 session (branch native-step-seq, merged to main; on the devices)
+# LATEST: 2026-11-30, STEP SEQ on the Force's own track (deployed, user-checked)
+With the MPC Clip Bridge installed, STEP SEQ edits the clip of the track picked on the Force while the Live III stays on
+its own (`force-link/flseq.c` + `flseq_run.c` in flsurf; `indep` in ForceLink.lua; behaviour: README "STEP SEQ on the
+Force's own track"). This does the note-editing half of the parked "Force on its own track" item below without extending
+stepsnap. Fixed on the way: clip rows were numbered one off (FINDINGS 40); leaving drum NOTE left flsurf playing notes
+from the MATRIX pads (a melodic `notemap` was sent after `notemap off`). New: MATRIX track buttons select the track on
+the Live III again; double press of a track button on the Force's STEP SEQ page does the same from there.
+Still open:
+- No playhead on the page.
+- Live playing of the Force's track while the Live III is on another: lane pads only sound when that track is the armed
+  one. Needs the per-track MIDI input route (item 9, FINDINGS 34).
+- A stopped clip with notes starts on a second STEP SEQ press, not when the page opens (an empty selected slot gets a new
+  clip at once).
+- Drum lane colours of a plugin never seen as MPC's current track are the patch's red.
+- 16 lanes only (no pad banks B-D). Several notes written back to back were undone by one Undo (seen once).
+- The bridge was loaded again after reboots, but only checked after the USB SSH stick had been run.
+
+# Earlier: 2026-11-14 session (branch native-step-seq, merged to main; on the devices)
 Learning from zsoltf/mpc-3-ce (CE firmware for Gen1 MPC Live II: native code injected into MPC calls MPC's own clip /
 step functions by offset, so MPC owns the edit, undo and quantise): the script now leaves every edit to MPC and keeps no
 copy of MPC's state. Device-verified by the user:
