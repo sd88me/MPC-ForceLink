@@ -35,6 +35,16 @@ local PASS = {[0x34] = "select", [0x7A] = "copy", [0x26] = "delete", [0x76] = "a
 -- The 8 buttons under the track-select row work like the real Force's: MUTE / SOLO / REC ARM / CLIP STOP pick what they do
 local lowerMode = "clipStop"
 local forceTrack        -- the track the Force has selected (global column); in MATRIX it does not move MPC's selection
+-- A dialog on the MPC's screen (New Project, ...): project-scoped native calls can then abort MPC in a way pcall cannot
+-- catch (COMMUNITY C6), so the Force's pads and buttons do nothing but SHIFT and the transport until it is closed.
+local function popupOpen()
+    local em = mpc.engineMode
+    local ok, p = pcall(function() return em.CurrentPopup.value end)
+    if not ok or p == nil then return false end
+    p = tostring(p)
+    return p ~= "" and p ~= "No Popup"
+end
+local function tui(t) if mpc.ui and mpc.ui.ShowTUIFeedback then pcall(mpc.ui.ShowTUIFeedback, t) end end
 local function selectInMpc(idx)
     local cm = mpc.clipMatrix
     if idx and cm and cm.SelectTrack then
@@ -59,7 +69,6 @@ local function pass(note, down)
     if f then pcall(f) end
     return true
 end
-local probeBack      -- {tick, track}: SHIFT + CLIP probe restores the current track then
 local mode = "matrix"
 local ticks = 0 -- timer ticks (250 ms)
 local stepSeq, stepTap, stepBright -- the step sequencer object and its functions, found in OnLoad
@@ -474,6 +483,8 @@ laneSelRef = nil      -- sendLaneSel, set below
 applyLanesRef = nil   -- applyLanes, set below (global: used by HandleMIDISysex and contextChanged, defined earlier)
 liveScale = nil   -- {type, root, third} from the library (global: HandleMIDISysex is defined before its users)
 
+snapOffSaid = nil     -- the "note reader off" message was shown (global, like applyLanesRef)
+
 local function bankA()
     local ok, b = pcall(function() return mpc.controlSurface.pads.CurrentBank.value end)
     return not ok or b == nil or b == 0
@@ -532,7 +543,14 @@ end
 function ForceLink.HandleMIDISysex(b)
     if type(b) ~= "string" or b:byte(1) ~= 0x7D or b:byte(2) ~= 0x53 then return end
     local op = b:byte(3)
-    if op == 0x03 then
+    if op == 0x03 and b:byte(4) == 0 then    -- the library is loaded but not patched in (crash guard, unknown MPC build)
+        snap.on = false
+        if not snapOffSaid then
+            snapOffSaid = true
+            print("ForceLink: stepsnap is off (crash guard or unknown MPC build): STEP SEQ uses MPC's own step mode")
+            if mpc.ui and mpc.ui.ShowTUIFeedback then pcall(mpc.ui.ShowTUIFeedback, "ForceLink: note reader off, see the log") end
+        end
+    elseif op == 0x03 then
         if not snap.on then print("ForceLink: stepsnap active (library version " .. tostring(b:byte(4)) .. ")") end
         snap.on = true
     elseif op == 0x02 then
@@ -823,6 +841,7 @@ local function paintButtons()
     end
     -- how many tracks exist: the clip matrix's columns (the table mpc.tracks.normalTracks has 128 entries whatever the project holds)
     local ncols = mpc.clipMatrix and mpc.clipMatrix.GetColumns and call(mpc.clipMatrix.GetColumns)
+    if type(ncols) ~= "number" or ncols <= 0 then ncols = mpc.tracks and mpc.tracks.SizeNormalTracks and call(mpc.tracks.SizeNormalTracks) end
     if type(ncols) ~= "number" or ncols <= 0 then ncols = mpc.tracks and mpc.tracks.GetCount and call(mpc.tracks.GetCount) end
     if type(ncols) ~= "number" then ncols = nil end
     if ncols ~= lastCols then lastCols = ncols; print("ForceLink: tracks (matrix columns) = " .. tostring(ncols)) end
@@ -868,6 +887,7 @@ end
 -- III picks another track, a project loads, ...) every cache and every queued edit for the old one is dropped, and the
 -- page is asked for again: nothing from the old context may be painted or written into the new one.
 local lastContext
+local lastTrackLine
 local armedClip          -- {col, row}: STEP SEQ entered while stopped; launched by the next PLAY (Force or Live III)
 local launchSelectedClip -- defined below
 local function contextKey()
@@ -885,6 +905,18 @@ local function contextChanged()
     lastContext = k
     if first then return false end
     print("ForceLink: MPC context changed (" .. k .. "): caches and queued edits dropped")
+    -- read-only: how currentTrack.Index lines up with normalTracks and the clip columns (projects with MIDI etc. tracks)
+    pcall(function()
+        local t, names = mpc.tracks, {}
+        for i = 0, 15 do
+            local n = t.normalTracks[i] and t.normalTracks[i].Name.value
+            if n and n ~= "" then names[#names + 1] = i .. "='" .. n .. "'" end
+        end
+        local line = string.format("current Index=%s '%s' column=%s | normalTracks %s", tostring(t.currentTrack.Index.value),
+            tostring(t.currentTrack.Name.value), tostring(mpc.clipMatrix and call(mpc.clipMatrix.GetSelectedClipColumn)),
+            table.concat(names, " "))
+        if line ~= lastTrackLine then lastTrackLine = line; print("ForceLink: TRACKS " .. line) end
+    end)
     snap.byCount, snap.last, snap.view, snap.hist, snap.maxEnd = {}, nil, "", {}, 0
     pendingDel, pendingTaps, stepCache, heldPads = {}, {}, {}, {}
     pairIndex = 0
@@ -942,7 +974,7 @@ local function clipLaunchable(cm, col, row)
 end
 launchSelectedClip = function()
     local cm = mpc.clipMatrix
-    if not cm or not cm.TriggerClip or not cm.GetSelectedClipColumn then return end
+    if popupOpen() or not cm or not cm.TriggerClip or not cm.GetSelectedClipColumn then return end
     local col, row = call(cm.GetSelectedClipColumn), call(cm.GetSelectedClipRow)
     if not clipLaunchable(cm, col, row) then return end
     local pl = mpc.sequencer and mpc.sequencer.Playing
@@ -960,7 +992,7 @@ local function launchArmed(why)
     local a = armedClip
     armedClip = nil
     local cm = mpc.clipMatrix
-    if not (a and cm and cm.TriggerClip and mode == "step" and clipLaunchable(cm, a[1], a[2])) then return false end
+    if popupOpen() or not (a and cm and cm.TriggerClip and mode == "step" and clipLaunchable(cm, a[1], a[2])) then return false end
     local ok, err = pcall(cm.TriggerClip, a[1], a[2])
     print(string.format("ForceLink: PLAY (%s) launches armed clip %d,%d: %s %s", why, a[1], a[2], tostring(ok), tostring(err)))
     return ok
@@ -1285,50 +1317,56 @@ local function probeScale()
     for i = 1, math.min(#hits, 80) do print("ForceLink: probeScale " .. hits[i]) end
 end
 
-local function probeIndependence()
-    local t = mpc.tracks
-    local cur = t.currentTrack.Index.value
-    local n = t.GetCount()
-    print("ForceLink: INDEP current track " .. tostring(cur) .. " of " .. tostring(n))
-    for _, f in ipairs({"SetCurrentTrack", "SetTrackInputPort", "SetTrackInputChannel", "SetTrackMonitorState"}) do
-        print("ForceLink: INDEP tracks." .. f .. " = " .. type(t[f]))
+local sceneJob            -- {row, at}: scene duplicate, CopyRow one tick after InsertRows
+
+local function duplicateClip(gc, gr)          -- SHIFT + COPY + pad: copy into the next empty slot below, same track
+    local cm = mpc.clipMatrix
+    if not (cm.HasClip and cm.CopyClip and call(cm.HasClip, gc, gr)) then return tui("Duplicate: no clip there") end
+    local rows = cm.GetRows and call(cm.GetRows)
+    for r = gr + 1, (type(rows) == "number" and rows or gr + 64) - 1 do
+        if call(cm.HasClip, gc, r) == false then
+            local ok, err = pcall(cm.CopyClip, gc, gr, gc, r)
+            print("ForceLink: duplicate clip " .. gc .. "," .. gr .. " -> row " .. r .. ": " .. tostring(ok) .. " " .. tostring(err))
+            return tui(ok and "Clip duplicated" or "Duplicate failed")
+        end
     end
-    local ev = mpc.clipMatrix and mpc.clipMatrix.selectedClip and mpc.clipMatrix.selectedClip.events
-    if ev then for k, v in pairs(ev) do print("ForceLink: INDEP selectedClip.events." .. tostring(k) .. " " .. type(v)) end end
-    -- the real test: move MPC's current track, watch the Live III's screen, put it back 3 s later
-    for i = 0, 3 do
-        local function g(f) local ok, r = pcall(t[f], t, i); return ok and tostring(r) or ("ERR " .. tostring(r)) end
-        print(string.format("ForceLink: INDEP track %d inport=%s inchan=%s monitor=%s armed=%s", i, g("GetTrackInputPort"),
-              g("GetTrackInputChannel"), g("GetTrackMonitorState"), g("GetTrackRecordArmed")))
-    end
-    do local okh, rh = pcall(t.Help, t); print("ForceLink: INDEP Help tracks: " .. tostring(okh) .. " " .. tostring(rh)) end
-    for _, nm in ipairs({"normalTracks", "masterTracks"}) do
-        local o = t[nm]
-        if type(o) == "table" then
-            local names = {}
-            for k, v in pairs(o) do names[#names + 1] = tostring(k) .. "=" .. type(v) end
-            table.sort(names); print("ForceLink: INDEP tracks." .. nm .. " {" .. table.concat(names, ",") .. "}")
-            local first = o[0] or o[1]
-            if type(first) == "table" then
-                local n2 = {}
-                for k, v in pairs(first) do n2[#n2 + 1] = tostring(k) .. "=" .. type(v) end
-                table.sort(n2); print("ForceLink: INDEP tracks." .. nm .. "[first] {" .. table.concat(n2, ",") .. "}")
-            end
-        else print("ForceLink: INDEP tracks." .. nm .. " = " .. type(o)) end
-    end
-    local okc, vc = pcall(t.GetMute, 0); print("ForceLink: INDEP GetMute(0) no self -> " .. tostring(okc) .. " " .. tostring(vc))
-    okc, vc = pcall(t.GetMute, t.currentTrack); print("ForceLink: INDEP GetMute(currentTrack) -> " .. tostring(okc) .. " " .. tostring(vc))
-    for k, v in pairs(mpc) do local n = tostring(k):lower(); if n:find("midi") or n:find("port") then print("ForceLink: INDEP mpc." .. tostring(k) .. " " .. type(v)) end end
-    local gc = globalPos(0, 0)
-    local want = (cur == gc) and 1 or 0                       -- a window column other than the current track
-    local ok, err = pcall(aperture.SelectTrack, want)
-    print("ForceLink: INDEP aperture.SelectTrack(" .. want .. ") -> " .. tostring(ok) .. " " .. tostring(err)
-          .. "; current track was " .. tostring(cur) .. ", now " .. tostring(t.currentTrack.Index.value))
-    probeBack = {ticks + 12, cur - gc}
+    tui("Duplicate: no empty slot below")
 end
+
+local function duplicateScene(row)            -- COPY + row launch: a new row below with a copy of this one
+    local cm = mpc.clipMatrix
+    if sceneJob or not (cm and cm.InsertRows and cm.CopyRow) then return end
+    local _, gr = globalPos(0, row)
+    local ok, err = pcall(cm.InsertRows, gr + 1, 1)
+    print("ForceLink: duplicate scene " .. gr .. ": InsertRows " .. tostring(ok) .. " " .. tostring(err))
+    if ok then sceneJob = {row = gr, at = ticks + 1} else tui("Duplicate scene failed") end
+end
+
+local function retrospectiveRecord()          -- the MPC's own SHIFT + REC (Preferences: Retrospective Record)
+    local cs = mpc.controlSurface
+    if not (cs and cs.shift and cs.record) then return end
+    pcall(cs.shift.Hold)
+    local ok = pcall(cs.record.Press)
+    if cs.record.Release then pcall(cs.record.Release) end
+    pcall(cs.shift.Release)
+    print("ForceLink: retrospective record (SHIFT + REC): " .. tostring(ok))
+end
+
+local function toggleAutomation()             -- SHIFT + CLIP: automation Read <-> Write
+    local p = mpc.project and mpc.project.GlobalAutomationFilterType
+    if not p then return end
+    local ok = pcall(function() p.value = p.value == "Read" and "Write" or "Read" end)
+    tui(ok and ("Automation: " .. tostring(p.value)) or "Automation: not available")
+end
+
+local ALLOWED_IN_POPUP = {[BTN.shift] = true, [BTN.play] = true, [BTN.stop] = true}
 
 function ForceLink.HandleMIDINoteOn(channel, note, velocity)
     if channel == 0 and note >= 0x53 and note <= 0x5A then return knobTouch(note - 0x53, velocity > 0) end
+    if not (channel == 0 and ALLOWED_IN_POPUP[note]) and popupOpen() then
+        if velocity > 0 then print("ForceLink: a dialog is open on the MPC: press ignored") end
+        return
+    end
     if channel == 15 and note >= PAD0 and note < PAD0 + PADS and mode == "step" then   -- STEP SEQ lanes: flsurf's copy
         if velocity > 0 and lanesOn then lanePressed(note - PAD0) end
         return
@@ -1347,8 +1385,9 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
         elseif aperture and mode == "matrix" and velocity > 0 and (heldBtn[0x26] or heldBtn[0x7A]) and mpc.clipMatrix then
             local gc, gr = globalPos(i % 8, math.floor(i / 8))
             local cm = mpc.clipMatrix
-            local function tui(t) if mpc.ui and mpc.ui.ShowTUIFeedback then pcall(mpc.ui.ShowTUIFeedback, t) end end
-            if heldBtn[0x26] then
+            if heldBtn[0x7A] and shift and not heldBtn[0x26] then
+                duplicateClip(gc, gr)
+            elseif heldBtn[0x26] then
                 local ok, err = pcall(cm.DeleteClip, gc, gr)
                 print("ForceLink: DeleteClip(" .. gc .. "," .. gr .. ") -> " .. tostring(ok) .. " " .. tostring(err))
                 tui(ok and "Clip deleted" or "Delete failed")
@@ -1393,19 +1432,22 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
         elseif note == BTN.play then
             local pl = mpc.sequencer.Playing
             if (pl and pl.value) or not launchArmed("Force") then mpc.sequencer.TogglePlay() end
+        elseif note == BTN.rec and shift then retrospectiveRecord()
         elseif note == BTN.rec then mpc.sequencer.Record()
         elseif note == BTN.stop then call(mpc.sequencer.Stop)
         elseif note == BTN.stopAll then if mpc.clipMatrix then call(mpc.clipMatrix.StopAllClips) end
         elseif note == BTN.undo then                          -- UNDO; SHIFT + UNDO = redo
             local cm = mpc.commandManager
             if cm then call(shift and cm.Redo or cm.Undo) end
-        elseif note == 0x09 and shift then do local okp, ep = pcall(probeIndependence); print("ForceLink: INDEP probe: " .. tostring(okp) .. " " .. tostring(ep)) end
+        elseif note == 0x09 and shift then toggleAutomation()
         elseif note == BTN.tap and shift then                 -- SHIFT + TAP TEMPO: metronome on/off
             local sq = mpc.sequencer
             if sq.SetMetronomeEnabled and sq.MetronomeEnabled then call(sq.SetMetronomeEnabled, not sq.MetronomeEnabled.value) end
         elseif note == BTN.up then move("up") elseif note == BTN.down then move("down")
         elseif note == BTN.left then move("left") elseif note == BTN.right then move("right")
-        elseif note >= LAUNCH0 and note < LAUNCH0 + 8 then if aperture then aperture.TriggerRow(note - LAUNCH0) end
+        elseif note >= LAUNCH0 and note < LAUNCH0 + 8 then
+            if heldBtn[0x7A] then duplicateScene(note - LAUNCH0)
+            elseif aperture then aperture.TriggerRow(note - LAUNCH0) end
         elseif note >= TRACKSEL0 and note < TRACKSEL0 + 8 then
             forceTrack = trackOf(note - TRACKSEL0)
             if mode ~= "matrix" and aperture then aperture.SelectTrack(note - TRACKSEL0) end   -- NOTE / STEP SEQ act on MPC's track
@@ -1480,10 +1522,14 @@ function ForceLink.HandleTimer()
     blinkOn = not blinkOn
     ticks = ticks + 1
     if ticks % 4 == 0 then pcall(checkStateOne) end
-    if probeBack and ticks >= probeBack[1] then
-        pcall(aperture.SelectTrack, probeBack[2])
-        print("ForceLink: INDEP restored track " .. tostring(mpc.tracks.currentTrack.Index.value))
-        probeBack = nil
+    if sceneJob and ticks >= sceneJob.at then
+        local job = sceneJob
+        sceneJob = nil
+        if not popupOpen() then
+            local ok, err = pcall(mpc.clipMatrix.CopyRow, job.row, job.row + 1)
+            print("ForceLink: duplicate scene " .. job.row .. ": CopyRow " .. tostring(ok) .. " " .. tostring(err))
+            tui(ok and "Scene duplicated" or "Duplicate scene failed")
+        end
     end
     for i = #readd, 1, -1 do
         if ticks >= readd[i].at then
@@ -1628,7 +1674,14 @@ local function report()
     print("ForceLink: " .. table.concat(parts, " "))
 end
 
+local loaded
 function ForceLink.OnLoad()
+    if loaded then                      -- MPC can call OnLoad again for the same device: register once, just repaint
+        print("ForceLink: OnLoad again, repainting only")
+        padCache, ledCache = {}, {}
+        return paintAll()
+    end
+    loaded = true
     -- flsurf is a separate program and keeps its "pads are notes" setting across an MPC restart: a script that starts in MATRIX
     -- must not inherit NOTE / STEP SEQ's (the Force's pads then played the current track as plain notes)
     text("notemap off")
@@ -1688,6 +1741,7 @@ function ForceLink.OnLoad()
 end
 
 function ForceLink.OnUnload()
+    loaded = false
     dev.timer.Stop()
     mpc.sequencer.Playing:stopListening(deviceName)
     for _, n in ipairs({"RecordState", "OverdubState"}) do

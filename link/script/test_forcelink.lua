@@ -500,5 +500,57 @@ local fellBack = false
 for _, l in ipairs(logged3) do if l:find("back to the matrix functions", 1, true) then fellBack = true end end
 check("State disagrees with HasClip three times: falls back to the matrix", fellBack)
 
+-- 2026-11-29: note reader off, dialog open, OnLoad twice, clip/scene duplicate, retrospective record, automation
+local function N(ch, note, v) ForceLink.HandleMIDINoteOn(ch, note, v or 127) end
+local function Off(ch, note) ForceLink.HandleMIDINoteOff(ch, note, 0) end
+N(0, 0x03); Off(0, 0x31)                                 -- MATRIX, SHIFT released
+calls = {}
+ForceLink.HandleMIDISysex(string.char(0x7D, 0x53, 0x03, 0))
+ForceLink.HandleMIDISysex(string.char(0x7D, 0x53, 0x03, 0))
+local said = 0
+for _, c in ipairs(calls) do if c:find("note reader off", 1, true) then said = said + 1 end end
+check("hello version 0: the reader-off message, once", said == 1)
+local popup = prop("New Project")
+mpc.engineMode = {CurrentPopup = popup}
+mpc.clipMatrix.StopAllClips = function() calls[#calls + 1] = "StopAllClips" end
+calls = {}
+N(9, 54 + 8); N(0, 0x5F); N(0, 56 + 2)
+check("dialog open: pads, STOP ALL and row launch do nothing", not has(calls, "TriggerClip") and not has(calls, "StopAllClips") and not has(calls, "TriggerRow"))
+calls = {}
+mpc.sequencer.TogglePlay = function() calls[#calls + 1] = "TogglePlay" end
+N(0, 0x52)
+check("dialog open: PLAY still works", has(calls, "TogglePlay"))
+popup.value = "No Popup"
+calls = {}
+N(9, 54 + 8)
+check("dialog closed: pads work again", has(calls, "TriggerClip 0,1"))
+calls = {}
+ForceLink.OnLoad()
+check("OnLoad twice: no second registration", not has(calls, "SetColumns"))
+-- duplicate clip: SHIFT + COPY + pad goes to the next empty slot below
+clips[0][1].Colour.value = 0xFFFF0000
+mpc.clipMatrix.GetRows = function() return 8 end
+mpc.clipMatrix.HasClip = function(c, r) return r == 1 or r == 2 end
+calls = {}
+N(0, 0x31); N(0, 0x7A); N(9, 54 + 8); Off(0, 0x7A); Off(0, 0x31)
+check("SHIFT + COPY + pad duplicates into the next empty slot", has(calls, "CopyClip 0,1,0,3") and has(calls, "TUI Clip duplicated") and not has(calls, "TriggerClip"))
+mpc.clipMatrix.InsertRows = function(r, n) calls[#calls + 1] = "InsertRows " .. r .. "," .. n end
+mpc.clipMatrix.CopyRow = function(a, b) calls[#calls + 1] = "CopyRow " .. a .. "," .. b end
+calls = {}
+N(0, 0x7A); N(0, 56 + 2); Off(0, 0x7A)
+check("COPY + row launch inserts a row first, no launch", has(calls, "InsertRows 3,1") and not has(calls, "CopyRow") and not has(calls, "TriggerRow"))
+ForceLink.HandleTimer()
+check("... and copies the scene into it on the next tick", has(calls, "CopyRow 2,3"))
+local cs = mpc.controlSurface
+local function btn(n) return {Hold = function() calls[#calls + 1] = n .. " Hold" end, Press = function() calls[#calls + 1] = n .. " Press" end,
+                              Release = function() calls[#calls + 1] = n .. " Release" end} end
+cs.shift, cs.record = btn("cs.shift"), btn("cs.record")
+calls = {}
+N(0, 0x31); N(0, 0x49); Off(0, 0x31)
+check("SHIFT + REC: retrospective record, not record", has(calls, "cs.shift Hold") and has(calls, "cs.record Press") and has(calls, "cs.shift Release") and not has(calls, "Record"))
+mpc.project = {GlobalAutomationFilterType = prop("Read")}
+N(0, 0x31); N(0, 0x09); Off(0, 0x31)
+check("SHIFT + CLIP: automation Read to Write", mpc.project.GlobalAutomationFilterType.value == "Write")
+
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)

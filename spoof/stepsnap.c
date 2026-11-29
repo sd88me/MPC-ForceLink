@@ -338,6 +338,8 @@ void ss_snap(void *list)
 	}
 }
 
+static int installed;   /* ss_install patched events.GetSize(): snapshots will come */
+
 void ss_command(const uint8_t *b, size_t n)
 {
 	if (n >= 9 && b[0] == 0x06) {
@@ -359,7 +361,7 @@ void ss_command(const uint8_t *b, size_t n)
 		last_sent.tv_sec = 0;
 		memset(last_scale, 255, sizeof last_scale);          /* and the scale again */
 		pthread_mutex_unlock(&mtx);
-		uint8_t hello[2] = {0x03, VERSION};
+		uint8_t hello[2] = {0x03, installed ? VERSION : 0};  /* version 0: not patched in, the script falls back */
 		emit(hello, 2);
 	}
 }
@@ -448,6 +450,7 @@ static void *clear_guard(void *arg)
 int ss_install(uintptr_t base, const ss_host_t *h, const char *guard)
 {
 	host = *h;
+	installed = 0;
 	uint8_t *fn = NULL;
 	uint32_t cur[13];
 	for (unsigned b = 0; b < sizeof BUILDS / sizeof *BUILDS; b++) {
@@ -532,6 +535,7 @@ int ss_install(uintptr_t base, const ss_host_t *h, const char *guard)
 		if (guard_path && pthread_create(&t, NULL, clear_guard, NULL) == 0)
 			pthread_detach(t);
 	}
+	installed = 1;
 	uint8_t hello[2] = {0x03, VERSION};
 	emit(hello, 2);
 	return 0;

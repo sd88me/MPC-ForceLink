@@ -132,12 +132,18 @@ int main()
 	fprintf(f, "2\n");
 	fclose(f);
 	CHECK(ss_install((uintptr_t)fake_get_size - 0x2f939a0, &host, guard) == -2, "crash guard at 2: patch refused");
+	view(36, 0, 240, 16);
+	CHECK(latest(0x03).size() == 6 && latest(0x03)[4] == 0, "refused: a view request is answered with hello version 0");
+	sent.clear();
 	remove(guard);
 
 	// install (with a guard file; it reads 1 afterwards)
 	remove(guard);
 	CHECK(ss_install((uintptr_t)fake_get_size - 0x2f939a0, &host, guard) == 0, "install: patched");
 	CHECK(latest(0x03).size() == 6 && latest(0x03)[4] == 1, "hello sent");
+	sent.clear();
+	view(36, 0, 240, 16);
+	CHECK(latest(0x03).size() == 6 && latest(0x03)[4] == 1, "installed: a view request is answered with the version");
 
 	view(36, 0, 240, 16);
 	sent.clear();

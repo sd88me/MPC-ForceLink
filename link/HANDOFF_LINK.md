@@ -36,8 +36,13 @@ Line numbers are `link/script/ForceLink.lua` at 1c5bce9. None of these is done y
 **2026-11-29, fixed on the device (user: seems OK):** STEP SEQ steps did not light because `stepsnap` was off
 (`/data/mpc-addins/forcespoof/stepsnap.guard` = 2, written 11-24; cause unknown, possibly quick restarts). Deleted the
 guard, restarted: patched fine on 3.10.1.12, guard back to 0. Same deploy: "notemap off" in OnLoad, select-before-launch.
-**Still to do:** the disabled library still answers the view request with a hello (stepsnap.c ~362), so the script shows
-the real-data page with no data; send hello only when installed, so it falls back and says so.
+**BUILT 2026-11-29, offline-tested, not yet on the device:** library sends hello version 0 when not patched in (script
+falls back to MPC's step mode and says so); popup guard (SHIFT / PLAY / STOP still work); OnLoad registers once; track
+count via SizeNormalTracks; new controls: SHIFT + REC retrospective record (needs the MPC preference "Retrospective
+Record"), SHIFT + COPY + pad duplicates the clip into the next empty slot below, COPY + row launch duplicates the scene,
+SHIFT + CLIP automation Read / Write (replaces the old independence probe). Item 3 (track highlight) NOT changed: whether
+clip columns follow the global index or normalTracks is unproven; the script now logs a `TRACKS` line to settle it with a
+MIDI track in the project.
 1. **DONE, on the Live III; user-checked 2026-11-29 (recording clip shows red): clip state from `clipProperties[c][r].State`, not the global-matrix poll.** `clipStatus()` reads the State property (0/1 = no clip, 2 = stopped, 3/6/9 = queued, 4/5/10/11 = playing, 7/8 = recording, shown red); a once-a-second check of one slot against `HasClip` falls back to the matrix functions after 3 disagreements. Was: `clipStatus()` (~121-133) polls
    `HasClip/ClipIsPlaying/...` because "the enum order is unknown"; `stateName()` (~78) has a wrong guessed order. The
    enum is known (C2): 0 NoSlot, 1 Empty, 2 Ready, 3 WillPlay, 4 Playing, 5 WillStopPlaying, 6 WillRecord, 7 Recording,
