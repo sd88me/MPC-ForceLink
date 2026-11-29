@@ -225,7 +225,11 @@ end
 
 -- A drum track, or a plugin MPC gives a drum pad layout (the 16-pad drum layout patch: 6W6, 8W8, CW-78, ...). MPC's own
 -- answer: such a plugin's pads are visible pads (pads.IsPadVisible), a synth plugin in pad perform has none (device
--- 2026-11-14: 6W6 all 16 true, Felt Bass all 16 false; both Type "Plugin").
+-- 2026-11-14: 6W6 all 16 true, Felt Bass all 16 false; both Type "Plugin"). The answer for a synth is not steady
+-- (device 2026-11-29: the same track, same clip, went from melodic to "visible"), so all 16 must be visible, and a track
+-- once seen otherwise stays melodic until its name or preset changes.
+-- Neither rule is reliable (an 8W8 track read before its plugin loaded stayed melodic), so SHIFT + STEP SEQ sets it by hand.
+local padSeen = {melodic = {}, set = {}}   -- melodic[track/preset] = true; set[track name] = the hand choice; last = logged
 local function isDrumTrack()
     local ok, t = pcall(function() return mpc.tracks.currentTrack.Type.value end)
     if not (ok and type(t) == "string") then return false end
@@ -234,11 +238,20 @@ local function isDrumTrack()
     if not t:find("plugin") then return false end
     local pads = mpc.controlSurface and mpc.controlSurface.pads
     if not (pads and pads.IsPadVisible) then return false end
-    for i = 1, 16 do
-        local okv, v = pcall(pads.IsPadVisible, i)
-        if okv and v == true then return true end
+    local function prop(name) local okp, v = pcall(function() return mpc.tracks.currentTrack[name].value end); return okp and tostring(v) or "" end
+    local key = prop("Name") .. "/" .. prop("PluginPresetName")
+    local hand = padSeen.set[prop("Name")]
+    if hand ~= nil then return hand end
+    if not padSeen.melodic[key] then           -- each call costs ~3 ms: stop at the first hidden pad, none once known melodic
+        for i = 1, 16 do
+            local okv, v = pcall(pads.IsPadVisible, i)
+            if not (okv and v == true) then padSeen.melodic[key] = true; break end
+        end
     end
-    return false
+    local drum = not padSeen.melodic[key]
+    local line = string.format("plugin track '%s': %s", key, drum and "drum (all 16 pads visible)" or "melodic")
+    if line ~= padSeen.last then padSeen.last = line; print("ForceLink: " .. line) end
+    return drum
 end
 
 -- Melodic tracks, as the real Force (FINDINGS 21): chromatic rows a 4th apart, keyBase at the bottom-left, roots
@@ -854,6 +867,17 @@ local function paintButtons()
     if type(ncols) ~= "number" or ncols <= 0 then ncols = mpc.tracks and mpc.tracks.SizeNormalTracks and call(mpc.tracks.SizeNormalTracks) end
     if type(ncols) ~= "number" or ncols <= 0 then ncols = mpc.tracks and mpc.tracks.GetCount and call(mpc.tracks.GetCount) end
     if type(ncols) ~= "number" then ncols = nil end
+    -- the matrix's column count has stayed at 1 after a second track was added (device 2026-11-29): the named tracks count too
+    pcall(function()
+        local named = 0
+        while named < 128 do
+            local t = mpc.tracks.normalTracks[named]
+            local name = t and t.Name and t.Name.value
+            if not name or name == "" then break end
+            named = named + 1
+        end
+        if named > (ncols or 0) then ncols = named end
+    end)
     if ncols ~= lastCols then lastCols = ncols; print("ForceLink: tracks (matrix columns) = " .. tostring(ncols)) end
     for i = 0, 7 do
         setLed(LAUNCH0 + i, rowState[i] or 0)
@@ -890,7 +914,10 @@ local function paintButtons()
     -- arrows: lit where the window can move
     if aperture then
         local function can(p) return p and p.value and 1 or 0 end
-        setLed(BTN.up, can(aperture.CanMoveUp)); setLed(BTN.down, can(aperture.CanMoveDown))
+        if mode == "step" then                               -- STEP SEQ: UP / DOWN = octave (melodic tracks)
+            local o = padSeen.drum and 0 or 1
+            setLed(BTN.up, o); setLed(BTN.down, o)
+        else setLed(BTN.up, can(aperture.CanMoveUp)); setLed(BTN.down, can(aperture.CanMoveDown)) end
         setLed(BTN.left, can(aperture.CanMoveLeft)); setLed(BTN.right, can(aperture.CanMoveRight))
     end
 end
@@ -907,8 +934,9 @@ local function contextKey()
     local t = mpc.tracks and mpc.tracks.currentTrack
     local ti = t and t.Index and t.Index.value
     local seq = mpc.currentSequence and mpc.currentSequence.events
+    padSeen.drum = isDrumTrack()
     return table.concat({tostring(ti), tostring(cm and call(cm.GetSelectedClipColumn)), tostring(cm and call(cm.GetSelectedClipRow)),
-                         tostring(seq), tostring(isDrumTrack())}, "/")
+                         tostring(seq), tostring(padSeen.drum)}, "/")
 end
 local function contextChanged()
     local k = contextKey()
@@ -922,7 +950,8 @@ local function contextChanged()
         local t, names = mpc.tracks, {}
         for i = 0, 15 do
             local n = t.normalTracks[i] and t.normalTracks[i].Name.value
-            if n and n ~= "" then names[#names + 1] = i .. "='" .. n .. "'" end
+            local arm = n and t.normalTracks[i].RecArm
+            if n and n ~= "" then names[#names + 1] = i .. "='" .. n .. "'" .. (arm and arm.value and " (armed)" or "") end
         end
         local line = string.format("current Index=%s '%s' column=%s | normalTracks %s", tostring(t.currentTrack.Index.value),
             tostring(t.currentTrack.Name.value), tostring(mpc.clipMatrix and call(mpc.clipMatrix.GetSelectedClipColumn)),
@@ -1121,116 +1150,14 @@ local function listenQLinks()
     bindKnobs()
 end
 
--- SHIFT + STEP SEQ: log how a loaded sequence's events can be read (read-only), for the 32-step page
-local function describe(v)
-    if type(v) ~= "table" and type(v) ~= "userdata" then return type(v) .. " " .. tostring(v) end
-    local names = {}
-    local ok = pcall(function() for k, x in pairs(v) do names[#names + 1] = tostring(k) .. "=" .. type(x) end end)
-    table.sort(names)
-    return type(v) .. " " .. tostring(v) .. (ok and (" {" .. table.concat(names, ",") .. "}") or "")
-end
-
--- Walk a GetState result (a table, or a Scripting::State userdata) into log lines, depth- and size-capped
-local function dumpState(prefix, v, add, depth, budget)
-    if budget.n <= 0 then return end
-    if depth > 7 or (type(v) ~= "table" and type(v) ~= "userdata") then
-        budget.n = budget.n - 1
-        add(prefix .. "=" .. type(v) .. " " .. tostring(v))
-        return
-    end
-    local keys = {}
-    local ok = pcall(function() for k in pairs(v) do keys[#keys + 1] = k end end)
-    if not ok or #keys == 0 then
-        budget.n = budget.n - 1
-        add(prefix .. "=" .. describe(v) .. " meta=" .. describe(getmetatable(v)))
-        return
-    end
-    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-    for _, k in ipairs(keys) do dumpState(prefix .. "." .. tostring(k), v[k], add, depth + 1, budget) end
-end
-
--- #GetState on each object (MPC 3.10 registers it next to Help on every scriptable object); mpc.GetState is
--- the whole tree. The clipMatrix and project states include each track's events (Time, Note, Velocity, Length).
-local function probeState(add)
-    local targets = {
-        {"seqEvents", mpc.currentSequence and mpc.currentSequence.events},
-        {"clipEvents", mpc.clipMatrix and mpc.clipMatrix.selectedClip and mpc.clipMatrix.selectedClip.events},
-        {"currentSequence", mpc.currentSequence},
-        {"clipMatrix", mpc.clipMatrix},
-        {"project", mpc.project},
-    }
-    for _, t in ipairs(targets) do
-        local name, obj = t[1], t[2]
-        if obj ~= nil then
-            local okf, f = pcall(function() return obj["#GetState"] end)
-            add(name .. "[#GetState]=" .. tostring(okf) .. " " .. type(f))
-            if okf and type(f) == "function" then
-                local ok, s = pcall(f)
-                if not ok then ok, s = pcall(f, obj) end
-                add(name .. " GetState ok=" .. tostring(ok) .. " " .. (ok and describe(s) or tostring(s)))
-                if ok then dumpState("state." .. name, s, add, 0, {n = 400}) end
-            end
-        end
-    end
-    local okg, g = pcall(function() return mpc.GetState end)
-    add("mpc.GetState=" .. tostring(okg) .. " " .. type(g))
-end
-
-local function probeEvents()
-    local out = {}
-    local function add(s) out[#out + 1] = s end
-    probeState(add)
-    for name, ev in pairs({sequence = mpc.currentSequence and mpc.currentSequence.events,
-                           clip = mpc.clipMatrix and mpc.clipMatrix.selectedClip and mpc.clipMatrix.selectedClip.events}) do
-        local ok, n = pcall(ev.GetSize)
-        add(name .. ".GetSize()=" .. tostring(ok) .. ":" .. tostring(n))
-        add(name .. ".#=" .. tostring(pcall(function() return #ev end) and #ev or "err"))
-        for _, i in ipairs({0, 1, 2}) do add(name .. "[" .. i .. "]=" .. describe(ev[i])) end
-        local okp, first = pcall(function() for k, v in pairs(ev) do if type(k) == "number" then return k .. ":" .. describe(v) end end end)
-        add(name .. " first numeric key=" .. tostring(okp) .. " " .. tostring(first))
-        -- container-style readers (sol2 containers: get/at/size, 1-based __index, ipairs) and list properties
-        local mt = getmetatable(ev)
-        add(name .. " metatable=" .. describe(mt))
-        if type(mt) == "table" then add(name .. " metatable.__index=" .. describe(mt.__index)) end
-        for _, f in ipairs({"get", "at", "Get", "GetEvent", "GetEventAt", "size", "Events", "events", "list", "List"}) do
-            local okf, v = pcall(function() return ev[f] end)
-            if okf and v ~= nil then
-                add(name .. "." .. f .. "=" .. describe(v))
-                if type(v) == "function" then
-                    for _, arg in ipairs({0, 1}) do
-                        local okc, r = pcall(v, arg)
-                        add(name .. "." .. f .. "(" .. arg .. ")=" .. tostring(okc) .. " " .. (okc and describe(r) or tostring(r)))
-                        local okm, rm = pcall(v, ev, arg)
-                        add(name .. ":" .. f .. "(" .. arg .. ")=" .. tostring(okm) .. " " .. (okm and describe(rm) or tostring(rm)))
-                    end
-                end
-            end
-        end
-        local oki, it = pcall(function() local n = 0; for i, v in ipairs(ev) do n = n + 1; if n == 1 then return i .. ":" .. describe(v) end end return "none" end)
-        add(name .. " ipairs=" .. tostring(oki) .. " " .. tostring(it))
-    end
-    local pads = mpc.controlSurface.pads
-    add("LastHitPad=" .. tostring(pads.LastHitPad and select(2, pcall(pads.LastHitPad))))
-    add("GetCurrentBank=" .. tostring(pads.GetCurrentBank and select(2, pcall(pads.GetCurrentBank))))
-    add("PlayheadPosition=" .. tostring(select(2, pcall(mpc.sequencer.PlayheadPosition))))
-    add("GetLoopStart=" .. tostring(select(2, pcall(mpc.sequencer.GetLoopStart))))
-    add("GetEndOrLoop=" .. tostring(select(2, pcall(mpc.sequencer.GetEndOrLoop))))
-    add("song=" .. describe(mpc.song))
-    add("project=" .. describe(mpc.project))
-    add("currentTrack.GetType=" .. tostring(select(2, pcall(mpc.tracks.currentTrack.GetType))))
-    add("GetTCPeriod=" .. tostring(select(2, pcall(mpc.sequencer.GetTCPeriod))))
-    add("currentSequence=" .. describe(mpc.currentSequence))
-    add("currentSequence metatable=" .. describe(getmetatable(mpc.currentSequence)))
-    local okm, modes = pcall(mpc.engineMode.GetAvailableModes)
-    if okm and type(modes) == "table" then
-        local m = {}
-        for _, v in pairs(modes) do m[#m + 1] = tostring(v) end
-        add("modes=" .. table.concat(m, ","))
-    end
-    add("CurrentMode=" .. tostring(mpc.engineMode.CurrentMode and mpc.engineMode.CurrentMode.value))
-    add("stepSequencer.GetCurrentMode=" .. tostring(select(2, pcall(mpc.controlSurface.stepSequencer.GetCurrentMode))))
-    for _, line in ipairs(out) do print("ForceLink: probe " .. line) end
-    mpc.ui.ShowTUIFeedback("ForceLink: event probe written to the log")
+-- SHIFT + STEP SEQ: the selected plugin track is a drum track / a melodic one, whatever MPC's pads report
+local function toggleDrum()
+    local ok, name, kind = pcall(function() local t = mpc.tracks.currentTrack; return tostring(t.Name.value), tostring(t.Type.value) end)
+    if not (ok and kind:lower():find("plugin")) then return end
+    local drum = not isDrumTrack()
+    padSeen.set[name] = drum
+    print("ForceLink: plugin track '" .. name .. "' set by hand: " .. (drum and "drum" or "melodic"))
+    if mpc.ui and mpc.ui.ShowTUIFeedback then mpc.ui.ShowTUIFeedback("Force: " .. name .. " = " .. (drum and "drum pads" or "melodic")) end
 end
 
 -- Octave on melodic tracks, as on the real Force: SHIFT + lower-row button 7 = down, 8 = up (NOTE and STEP SEQ share it)
@@ -1255,6 +1182,7 @@ end
 
 local function move(dir)
     if mode == "step" then                                   -- STEP SEQ: LEFT / RIGHT page through bar pairs
+        if dir == "up" or dir == "down" then octave(dir == "up"); return end
         if dir == "left" and pairIndex > 0 then pairIndex = pairIndex - 1 end
         local limit = useSnap() and snapPairs() or math.ceil(numBars() / 2)
         if dir == "right" and pairIndex + 1 < limit then pairIndex = pairIndex + 1 end
@@ -1427,7 +1355,7 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
         elseif note == BTN.matrix then setMode("matrix")
         elseif note == BTN.note and shift then probeScale()
         elseif note == BTN.note then setMode("note")
-        elseif note == BTN.step and shift then probeEvents()
+        elseif note == BTN.step and shift then toggleDrum()
         elseif note == BTN.step and mode == "step" then       -- STEP SEQ again: a clip for the track now selected
             ensureClip(); launchSelectedClip()
             if snapMode then sendView(true); pollEvents() end
@@ -1469,6 +1397,7 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
             if mode ~= "matrix" and aperture then aperture.SelectTrack(note - TRACKSEL0) end   -- NOTE / STEP SEQ act on MPC's track
         elseif note >= TRACKARM0 and note < TRACKARM0 + 8 then
             local c = note - TRACKARM0
+            if shift and c >= 6 then print("ForceLink: SHIFT + lower button " .. (c + 1) .. (isDrumTrack() and ": drum track, no octave" or ": octave")) end
             if not (shift and c >= 6 and octave(c == 7)) then lowerPress(c) end
         else pass(note, true)
         end

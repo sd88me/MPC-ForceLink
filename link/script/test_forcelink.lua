@@ -353,13 +353,20 @@ ForceLink.HandleTimer()
 evcalls = {}; reply(evN, {})
 ForceLink.HandleMIDINoteOn(9, 54 + 3, 100)
 check("drum patch: a synth plugin (no visible pads) gets scale/melodic lanes (pad 2 = 49)", evcalls[1] and evcalls[1]:match("^create 49 ") ~= nil)
-visible = true
+visible = true                                               -- the same synth now reports visible pads (seen on the device)
+ForceLink.HandleTimer()
+evcalls = {}; reply(evN, {})
+ForceLink.HandleMIDINoteOn(9, 54 + 3, 100)
+check("drum patch: a track once seen melodic stays melodic when its pads turn visible", evcalls[1] and evcalls[1]:match("^create 49 ") ~= nil)
+local oldName = mpc.tracks.currentTrack.Name
+mpc.tracks.currentTrack.Name = prop("6W6")                    -- another track / plugin
 ForceLink.HandleTimer()
 evcalls = {}; reply(evN, {})
 ForceLink.HandleMIDINoteOn(9, 54 + 3, 100)
 check("drum patch: a plugin with visible pads (6W6) is a drum track: pad 2 = note 37", evcalls[1] and evcalls[1]:match("^create 37 ") ~= nil)
 check("lanes: on a drum track the lanes go to MPC's pads (ch 15 note 36 + lane -> virtual pad lane)", vpad15[36 + 5] == 5)
 visible = false
+mpc.tracks.currentTrack.Name = oldName
 mpc.controlSurface.pads.IsPadVisible = nil
 mpc.tracks.currentTrack.Type:set("Keygroup")
 local logged2, realPrint2 = {}, print
@@ -385,6 +392,12 @@ sent = {}
 shiftLower(6)                                                    -- SHIFT + lower button 7 again: 36 + 1 = 37
 check("stepsnap: SHIFT + lower button 7 moves it an octave down (pad 2 = 37)", has(sent, string.char(0x7D, 0x53, 0x01, 37)))
 shiftLower(7)                                                    -- back to 48
+sent = {}
+ForceLink.HandleMIDINoteOn(0, 0x70, 127)                         -- UP in STEP SEQ: octave up
+check("stepsnap: UP in STEP SEQ moves the keygroup lane an octave up (pad 2 = 61)", has(sent, string.char(0x7D, 0x53, 0x01, 61)))
+sent = {}
+ForceLink.HandleMIDINoteOn(0, 0x71, 127)                         -- DOWN: back
+check("stepsnap: DOWN in STEP SEQ moves it back (pad 2 = 49)", has(sent, string.char(0x7D, 0x53, 0x01, 49)))
 ForceLink.HandleMIDINoteOn(0, 0x03, 127)
 modeReq = 0
 ForceLink.HandleMIDINoteOn(0, 0x75, 127)                        -- STEP SEQ entered on a keygroup track: the real-data page too
@@ -456,22 +469,11 @@ ForceLink.HandleMIDINoteOn(0, 0x31, 127); ForceLink.HandleMIDINoteOn(0, 0x01, 12
 ForceLink.HandleMIDINoteOff(0, 0x31, 0)
 check("SHIFT + KNOBS holds the MPC Q-LINK button, release on KNOBS up", qbtn[1] == "hold" and qbtn[2] == "release")
 
--- SHIFT + STEP SEQ probe: #GetState trees are walked into the log (shape as in 3.10.0.49's event serialiser)
 mpc.currentSequence = {events = {GetSize = function() return 1 end, ["#GetState"] = function()
     return {NumEvents = 1, Events = {["Event 0"] = {TypeString = "Note", Time = 0, NoteEvent = {Note = 36, Velocity = 100, Length = 60}}}}
 end}}
 mpc.engineMode = mpc.engineMode or {GetAvailableModes = function() return {} end, CurrentMode = prop("Standalone")}
 mpc.tracks = mpc.tracks or {currentTrack = {GetType = function() return 0 end}}
-local logged, realPrint = {}, print
-print = function(s) logged[#logged + 1] = tostring(s) end
-local okProbe, probeErr = pcall(function()
-    ForceLink.HandleMIDINoteOn(0, 0x31, 127); ForceLink.HandleMIDINoteOn(0, 0x75, 127)
-    ForceLink.HandleMIDINoteOff(0, 0x75, 0); ForceLink.HandleMIDINoteOff(0, 0x31, 0)
-end)
-print = realPrint
-if not okProbe then print("probe error: " .. tostring(probeErr)) end
-check("SHIFT + STEP: GetState event tree is logged", okProbe and has(logged, "state.seqEvents.Events.Event 0.NoteEvent.Note=number 36")
-      and has(logged, "state.seqEvents.NumEvents=number 1"))
 
 -- clip State drives the pads and the row LEDs (no HasClip / ClipIs* calls), recording is red, and a State enum that
 -- disagrees with HasClip falls back to the matrix functions
@@ -579,6 +581,23 @@ print = function(x) logged4[#logged4 + 1] = tostring(x) end
 ForceLink.HandleMIDISysex(string.char(0x7D, 0x53, 0x04, 1, 0x7E, 0x27 ~ 0x40, 0, 2, 0, 0, 0, 0, 5))
 print = realPrint4
 check("escaped note 39 in a histogram is decoded", has(logged4, "notes in the list: 39x2"))
+
+-- SHIFT + STEP SEQ sets a plugin track drum / melodic by hand; the track rows count named tracks
+mpc.tracks.currentTrack.Type = prop("Plugin")
+mpc.tracks.currentTrack.Name = prop("Hand")
+mpc.controlSurface.pads.IsPadVisible = function() return false end
+local logged5, realPrint5 = {}, print
+print = function(x) logged5[#logged5 + 1] = tostring(x) end
+N(0, 0x31); N(0, 0x75); ForceLink.HandleMIDINoteOff(0, 0x31, 0)
+ForceLink.HandleTimer()
+N(0, 0x31); N(0, 0x75); ForceLink.HandleMIDINoteOff(0, 0x31, 0)
+mpc.tracks.normalTracks = {[0] = {Name = prop("A")}, [1] = {Name = prop("B")}}
+mpc.clipMatrix.GetColumns = function() return 1 end
+ForceLink.HandleTimer(); N(0, 0x03); ForceLink.HandleTimer()
+print = realPrint5
+check("SHIFT + STEP SEQ sets a plugin track to drum", has(logged5, "plugin track 'Hand' set by hand: drum"))
+check("SHIFT + STEP SEQ again sets it back to melodic", has(logged5, "plugin track 'Hand' set by hand: melodic"))
+check("a second named track counts although the matrix reports one column", has(logged5, "tracks (matrix columns) = 2"))
 
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)
