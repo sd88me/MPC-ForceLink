@@ -179,13 +179,23 @@ static void emit(const uint8_t *body, size_t n)
 {
 	if (!host.send || n > 8192)
 		return;
-	uint8_t *m = malloc(n + 4);
+	uint8_t *m = malloc(2 * n + 4);
 	if (!m)
 		return;
 	m[0] = 0xF0; m[1] = 0x7D; m[2] = 0x53;
-	memcpy(m + 3, body, n);
-	m[3 + n] = 0xF7;
-	host.send(m, n + 4);
+	/* MPC hands a script sysex as a Lua string literal ('...') it compiles: a newline, CR, quote or backslash in the
+	 * data is a syntax error and the message is lost. Those (and the escape itself) go as 7E, byte ^ 0x40. */
+	size_t o = 3;
+	for (size_t i = 0; i < n; i++) {
+		uint8_t c = body[i];
+		if (c == 0x0A || c == 0x0D || c == 0x27 || c == 0x5C || c == 0x7E) {
+			m[o++] = 0x7E;
+			c ^= 0x40;
+		}
+		m[o++] = c;
+	}
+	m[o++] = 0xF7;
+	host.send(m, o);
 	free(m);
 }
 

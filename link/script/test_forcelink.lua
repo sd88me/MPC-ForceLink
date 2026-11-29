@@ -573,5 +573,12 @@ calls = {}
 N(0, 0x75)
 check("STEP SEQ pressed again makes a clip on the empty slot", has(calls, "CreateClip 3,0"))
 
+-- escaped stepsnap bytes are decoded: a note histogram with note 39 (quote) arrives escaped
+local logged4, realPrint4 = {}, print
+print = function(x) logged4[#logged4 + 1] = tostring(x) end
+ForceLink.HandleMIDISysex(string.char(0x7D, 0x53, 0x04, 1, 0x7E, 0x27 ~ 0x40, 0, 2, 0, 0, 0, 0, 5))
+print = realPrint4
+check("escaped note 39 in a histogram is decoded", has(logged4, "notes in the list: 39x2"))
+
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)

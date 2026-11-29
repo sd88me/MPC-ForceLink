@@ -71,7 +71,18 @@ static std::string fake_encoder(const void *ev)
 }
 
 static std::vector<std::vector<unsigned char>> sent;
-static void host_send(const unsigned char *m, size_t n) { sent.emplace_back(m, m + n); }
+static int unsafe_bytes;   // raw bytes that would break MPC's Lua literal
+static void host_send(const unsigned char *m, size_t n)
+{
+	std::vector<unsigned char> d;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = m[i];
+		if (c == 0x0A || c == 0x0D || c == 0x27 || c == 0x5C) unsafe_bytes++;
+		if (c == 0x7E && i + 1 < n) c = m[++i] ^ 0x40;
+		d.push_back(c);
+	}
+	sent.push_back(d);
+}
 static void host_log(const char *l) { printf("   log: %s\n", l); }
 
 static std::vector<unsigned char> latest(unsigned char op)
@@ -229,6 +240,10 @@ int main()
 	long nb = ss_read_list(bad, ev, 64, &total);
 	CHECK(nb == -1 || nb >= 0, "self-referencing node: terminates");
 
+	CHECK(unsafe_bytes == 0, "no raw newline, CR, quote or backslash in anything sent");
+	view(39, 10, 13, 16);                  // note 39 = quote, start 10 = newline, step 13 = CR: echoed back escaped
+	call_checked((void *)fake_get_size, &wrapper, &ok);
+	CHECK(unsafe_bytes == 0, "a view full of unsafe values still sends none raw");
 	puts(fails ? "FAILURES" : "ALL OK");
 	return fails != 0;
 }

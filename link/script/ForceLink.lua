@@ -542,6 +542,8 @@ end
 
 function ForceLink.HandleMIDISysex(b)
     if type(b) ~= "string" or b:byte(1) ~= 0x7D or b:byte(2) ~= 0x53 then return end
+    -- undo stepsnap's escaping (7E, byte ~ 0x40): MPC builds a Lua literal from the bytes, so some must not travel raw
+    b = b:gsub("\x7E(.)", function(c) return string.char(c:byte() ~ 0x40) end)
     local op = b:byte(3)
     if op == 0x03 and b:byte(4) == 0 then    -- the library is loaded but not patched in (crash guard, unknown MPC build)
         snap.on = false
@@ -584,7 +586,8 @@ function ForceLink.HandleMIDISysex(b)
         local t = {}
         for n, k in pairs(h) do t[#t + 1] = n .. "x" .. k end
         table.sort(t)
-        print("ForceLink: notes in the list: " .. table.concat(t, " "))
+        local line = table.concat(t, " ")             -- logged only when a list's notes change (this arrives several times a second)
+        if #t > 0 and line ~= snap.logHist then snap.logHist = line; print("ForceLink: notes in the list: " .. line) end
         snap.maxEnd = get7(b, 5 + nn * 3, 5)
     end
 end

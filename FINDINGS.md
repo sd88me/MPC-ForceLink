@@ -606,3 +606,10 @@ server are built on this, and run on every boot of the Live III here:
   Restore (the stick ran `forcespoof/boot.sh`). Addin Restore 1.3.0 (branch `addin-restore-boot-hooks`) adds
   `ADDIN_BOOT=<file>` in an addin's `addin.manifest`: `sh <file> boot` once per boot; forcelink's `link.sh boot` starts
   flsurf's unit in USB link mode.
+
+## 36. HandleMIDISysex: MPC compiles the bytes into a Lua string literal (2026-11-29, device, Live III MPC 3.10.1.12)
+The journal showed `sol: syntax error: [string "ForceLink.HandleMIDISysex('}S...")]: unfinished string` (also `invalid
+escape sequence`): MPC calls a script's sysex handler by building Lua source with the message inside '...'. A data byte
+0x0A, 0x0D or 0x5C (and by the same rule 0x27) is a syntax error and the message never arrives (2840 errors since
+midnight; STEP SEQ rows took many seconds to appear). A sender must escape those bytes (stepsnap: 7E, byte ^ 0x40).
+
