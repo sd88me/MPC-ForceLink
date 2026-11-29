@@ -33,7 +33,11 @@ page (MPC's own step mode, correct notes, live bar only).
 fuzboxz/mpc-launchpad-pro-mk3 (LPP3), fuzboxz/mpc-launchcontrolxl-mk3 (LCXL3) and kagusta1/KorgNanoKontrolMk1_4_AkaiForce
 (NK), written up in open-mpc/mpc-controllers `docs/findings/COMMUNITY.md` (C-numbers below) and `docs/api-reference.md`.
 Line numbers are `link/script/ForceLink.lua` at 1c5bce9. None of these is done yet.
-1. **BUILT 2026-11-28 (not yet on the Live III): clip state from `clipProperties[c][r].State`, not the global-matrix poll.** `clipStatus()` reads the State property (0/1 = no clip, 2 = stopped, 3/6/9 = queued, 4/5/10/11 = playing, 7/8 = recording, shown red); a once-a-second check of one slot against `HasClip` falls back to the matrix functions after 3 disagreements. Was: `clipStatus()` (~121-133) polls
+**Open 2026-11-29:** STEP SEQ set steps do not light: `stepsnap` is off (`stepsnap.guard` = 2, written 11-24 21:22; cause
+unknown) but still answers the hello, so the script shows the real-data page with no data. Fix: delete the guard + restart
+MPC; then make the library say hello only when installed. Also waiting for a deploy: "notemap off" in OnLoad and
+select-before-launch (bf7c239).
+1. **DONE, on the Live III; user-checked 2026-11-29 (recording clip shows red): clip state from `clipProperties[c][r].State`, not the global-matrix poll.** `clipStatus()` reads the State property (0/1 = no clip, 2 = stopped, 3/6/9 = queued, 4/5/10/11 = playing, 7/8 = recording, shown red); a once-a-second check of one slot against `HasClip` falls back to the matrix functions after 3 disagreements. Was: `clipStatus()` (~121-133) polls
    `HasClip/ClipIsPlaying/...` because "the enum order is unknown"; `stateName()` (~78) has a wrong guessed order. The
    enum is known (C2): 0 NoSlot, 1 Empty, 2 Ready, 3 WillPlay, 4 Playing, 5 WillStopPlaying, 6 WillRecord, 7 Recording,
    8 WillStopRecording, 9 WillOverdub, 10 Overdubbing, 11 WillStopOverdubbing. `listenGrid()` already listens to `State`,
@@ -62,7 +66,7 @@ From ryanmgilmore/mpc-control-script-move (MOVE, Live II, MPC 3.10.1; COMMUNITY 
    MPC's script thread per tick. Moving to `clipProperties[c][r].State.value` / `sceneProperties[r].State.value` fixes it.
    Also check `GetClipColour`, `mpc.clipMatrix.GetColumns` and `call(...)` reads in the timer. Add a per-handler timing log
    with `dev.timer.Now()` like MOVE to measure before and after.
-8. **BUILT 2026-11-28 (`padRGB`, falls back to `LightRGBColor`; check the colours on the device):** **Pad colours from `pads.virtual[vp].Colour.value`** (0-127, every bank, a property, C14) wherever the script reads
+8. **DONE, user-checked 2026-11-29 (`padRGB`, falls back to `LightRGBColor`; NOTE drum and STEP SEQ pad colours show):** **Pad colours from `pads.virtual[vp].Colour.value`** (0-127, every bank, a property, C14) wherever the script reads
    pad colours or brightness through `pads.LightRGBColor/LightBrightness` (functions, 2.9 ms each). ForceLink.lua calls `LightRGBColor` at ~267
    (NOTE pads loop), ~374, ~562 and ~574 (STEP SEQ).
 9. **DONE 2026-11-22: it works (FINDINGS 34).** Force Link's input-port ID is **-809768406**, stable across a restart and saved in the project. Next:
