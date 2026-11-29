@@ -521,7 +521,7 @@ local function sendView(force)
     if not force and key == snap.view and ticks - lastViewSent < 16 then return end
     if key ~= snap.view then snap.byCount, snap.last = {}, nil end     -- a row for another view must not show
     snap.view, lastViewSent = key, ticks
-    sysex(string.char(0x7D, 0x53, 0x01, note) .. put7(windowStart(), 5) .. put7(STEP_TICKS, 2) .. string.char(32))
+    sysex(string.char(0x7D, 0x53, 0x01, note) .. put7(windowStart(), 5) .. put7(STEP_TICKS, 2) .. string.char(32, snap.last and 0 or 1))   -- 1: nothing to show, send it all
 end
 
 -- ask MPC for the list sizes: each call makes the library read the list and answer
@@ -529,12 +529,13 @@ local function pollEvents()
     local c = mpc.clipMatrix and mpc.clipMatrix.selectedClip and mpc.clipMatrix.selectedClip.events
     local q = mpc.currentSequence and mpc.currentSequence.events
     local nc = c and call(c.GetSize) or 0
-    local nq = q and call(q.GetSize) or 0
+    local nq = nc == 0 and q and call(q.GetSize) or 0
     if nc ~= snap.lognc or nq ~= snap.lognq then
         snap.lognc, snap.lognq = nc, nq
         print(string.format("ForceLink: events: clip %d, sequence %d (pad %d = note %s, histogram %s)", nc, nq, selectedPad,
                             tostring(padNote(selectedPad)), (function() local t = {} for n, k in pairs(snap.hist or {}) do t[#t + 1] = n .. "x" .. k end return table.concat(t, " ") end)()))
     end
+    -- the sequence list only when the clip has none: every GetSize makes the library report that list
     if nc > 0 then snap.want, snap.src = nc, c
     elseif nq > 0 then snap.want, snap.src = nq, q
     else snap.want, snap.src = 0, c or q end

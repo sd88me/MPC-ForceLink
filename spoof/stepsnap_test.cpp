@@ -192,6 +192,29 @@ int main()
 	sent.clear();
 	call_checked((void *)fake_get_size, &wrapper, &ok);
 	CHECK(sent.empty(), "same data again: no traffic");
+	view(40, 0, 240, 16);                                   // the same view asked for again, the script still has its row
+	sent.clear();
+	call_checked((void *)fake_get_size, &wrapper, &ok);
+	CHECK(sent.empty(), "the same view again: no row traffic");
+	{
+		unsigned char c[11] = {0x01, 40, 0, 0, 0, 0, 0, 1, 112, 16, 1};   // same view, "nothing to show"
+		ss_command(c, sizeof c);
+		sent.clear();
+		call_checked((void *)fake_get_size, &wrapper, &ok);
+		CHECK(!latest(0x02).empty(), "the script asks again with nothing to show: the row is sent");
+		static unsigned char other[0x200];                  // a second, empty list asked for in turn (the sequence's)
+		memcpy(other, listbuf, 0);
+		*(unsigned long *)(other + 0x88) = 0;
+		*(unsigned long *)(other + 0x78) = (unsigned long)(other + 0x60 + 8);
+		g_list = other; call_checked((void *)fake_get_size, &wrapper, &ok);
+		sent.clear();
+		for (int i = 0; i < 4; i++) {
+			g_list = listbuf; call_checked((void *)fake_get_size, &wrapper, &ok);
+			g_list = other; call_checked((void *)fake_get_size, &wrapper, &ok);
+		}
+		g_list = listbuf;
+		CHECK(sent.empty(), "two lists asked for in turn, unchanged: no traffic");
+	}
 	// a change goes out
 	ms->insert(Ev(2 * 240, 3, 50 * v127, 120, 40));
 	call_checked((void *)fake_get_size, &wrapper, &ok);

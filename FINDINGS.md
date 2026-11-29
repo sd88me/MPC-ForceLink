@@ -613,3 +613,7 @@ escape sequence`): MPC calls a script's sysex handler by building Lua source wit
 0x0A, 0x0D or 0x5C (and by the same rule 0x27) is a syntax error and the message never arrives (2840 errors since
 midnight; STEP SEQ rows took many seconds to appear). A sender must escape those bytes (stepsnap: 7E, byte ^ 0x40).
 
+Script sysex also arrives slowly: in STEP SEQ the library answered every GetSize, alternating the clip's and the
+sequence's lists, and states queued up (after 12 quick step entries the histogram replayed 48x1..48x12 one every
+0.84 s, 11 s behind). Fix (same day): reply per list only on change, resend every 10 s, ask for the sequence list only
+when the clip has none. Keep script-bound sysex to a few messages a second. (The exact delivery rate is not measured.)

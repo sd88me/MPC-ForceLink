@@ -42,9 +42,17 @@ static uint8_t last_scale[3] = {255, 255, 255};
 static ss_host_t host;
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct { int note; int64_t start; int step, nsteps; } view = {-1, 0, 240, 32};
-static uint8_t last_reply[MAXVIEW + 16], last_hist[96 + 8];
-static size_t last_reply_n, last_hist_n;
-static struct timespec last_sent;
+/* what was last sent for each list MPC counts: the clip's and the sequence's are asked for in turn, so one shared "last
+ * reply" saw a change every time and sent several messages per call, faster than MPC hands them to the script */
+#define NSLOTS 8
+#define RESEND_S 10
+static struct slot {
+	void *list;
+	uint8_t reply[MAXVIEW + 16], hist[96 + 8];
+	size_t reply_n, hist_n;
+	struct timespec sent;
+} slots[NSLOTS];
+static unsigned next_slot;
 static unsigned seq;
 static int direct_reads, read_fails;
 static uintptr_t logged_list[4];
@@ -325,20 +333,29 @@ void ss_snap(void *list)
 
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	int stale = (now.tv_sec - last_sent.tv_sec) >= 2;
 	pthread_mutex_lock(&mtx);
-	int changed = bn != last_reply_n || (bn > 3 && memcmp(body + 3, last_reply + 3, bn - 3)) || hn != last_hist_n ||
-		      memcmp(hist, last_hist, hn);
+	struct slot *sl = NULL;
+	for (int i = 0; i < NSLOTS; i++)
+		if (slots[i].list == list)
+			sl = &slots[i];
+	if (!sl) {
+		sl = &slots[next_slot++ % NSLOTS];
+		memset(sl, 0, sizeof *sl);
+		sl->list = list;
+	}
+	int stale = (now.tv_sec - sl->sent.tv_sec) >= RESEND_S;
+	int changed = bn != sl->reply_n || (bn > 3 && memcmp(body + 3, sl->reply + 3, bn - 3)) || hn != sl->hist_n ||
+		      memcmp(hist, sl->hist, hn);
 	if (changed || stale) {
 		if (bn) {
 			seq++;
 			put7(body + 1, seq & 0x3fff, 2);
 		}
-		memcpy(last_reply, body, bn);
-		last_reply_n = bn;
-		memcpy(last_hist, hist, hn);
-		last_hist_n = hn;
-		last_sent = now;
+		memcpy(sl->reply, body, bn);
+		sl->reply_n = bn;
+		memcpy(sl->hist, hist, hn);
+		sl->hist_n = hn;
+		sl->sent = now;
 	}
 	pthread_mutex_unlock(&mtx);
 	if (changed || stale) {
@@ -363,13 +380,17 @@ void ss_command(const uint8_t *b, size_t n)
 	}
 	if (n >= 10 && b[0] == 0x01) {
 		pthread_mutex_lock(&mtx);
+		/* answer afresh only for a new view, or when the script says it has nothing to show (11th byte) */
+		int again = view.note != (b[1] & 0x7f) || view.start != (int64_t)get7(b + 2, 5) || view.step != (int)get7(b + 7, 2) ||
+			    view.nsteps != (b[9] > MAXVIEW ? MAXVIEW : b[9]) || (n >= 11 && b[10]);
 		view.note = b[1] & 0x7f;
 		view.start = (int64_t)get7(b + 2, 5);
 		view.step = (int)get7(b + 7, 2);
 		view.nsteps = b[9] > MAXVIEW ? MAXVIEW : b[9];
-		last_reply_n = 0;                     /* a new view always gets an answer on the next snapshot */
-		last_sent.tv_sec = 0;
-		memset(last_scale, 255, sizeof last_scale);          /* and the scale again */
+		if (again) {                          /* a new view always gets an answer on the next snapshot */
+			memset(slots, 0, sizeof slots);
+			memset(last_scale, 255, sizeof last_scale);  /* and the scale again */
+		}
 		pthread_mutex_unlock(&mtx);
 		uint8_t hello[2] = {0x03, installed ? VERSION : 0};  /* version 0: not patched in, the script falls back */
 		emit(hello, 2);
