@@ -652,7 +652,12 @@ local function toggleStep(st, tapVel)
     if not had then
         local vel = fixedLevel and math.floor(127 * fixedLevel / 16 + 0.5) or math.max(1, tapVel or 100)
         local ok, enc = pcall(ev.CreateNoteEvent, note, tick, vel / 127, STEP_TICKS // 2, 100)
-        print(string.format("ForceLink: step %d + note %d at %d vel %d: %s %s", st, note, tick, vel, tostring(ok), tostring(enc and #enc or enc)))
+        -- success returns MPC's encoded note (a string); a number came back on a track with no clip to write into
+        print(string.format("ForceLink: step %d + note %d at %d vel %d: %s %s", st, note, tick, vel, tostring(ok),
+              tostring(type(enc) == "string" and #enc or enc)))
+        if (not ok or type(enc) ~= "string") and mpc.ui and mpc.ui.ShowTUIFeedback then
+            pcall(mpc.ui.ShowTUIFeedback, "Step not added: press STEP SEQ to make a clip")
+        end
     elseif not pendingDel[key] then               -- a set step: MPC's own string from the library, deleted when it arrives
         pendingDel[key] = ticks
         sysex(string.char(0x7D, 0x53, 0x06, note) .. put7(tick, 5) .. put7(STEP_TICKS, 2))
@@ -826,6 +831,7 @@ end
 
 
 local lastCols
+local lastMpcTrack        -- MPC's current track at the last repaint
 local function paintButtons()
     -- row launch: dim when the row has clips, bright when one of them plays; stop row: dim when the track has clips
     local rowState, colHas = {}, {}
@@ -849,7 +855,9 @@ local function paintButtons()
         setLed(LAUNCH0 + i, rowState[i] or 0)
         local gi = trackOf(i)
         local cur = mpc.tracks and mpc.tracks.currentTrack and mpc.tracks.currentTrack.Index
-        if cur and (forceTrack == nil or mode ~= "matrix") then forceTrack = cur.value end   -- NOTE / STEP: MPC's track
+        -- a track picked on the Live III wins over an older pick on the Force (else NOTE / STEP SEQ jumped MPC back to it)
+        if cur and (forceTrack == nil or mode ~= "matrix" or cur.value ~= lastMpcTrack) then forceTrack = cur.value end
+        if cur then lastMpcTrack = cur.value end
         local sel = forceTrack == gi
         local exists = ncols ~= nil and gi < ncols and mpc.tracks and mpc.tracks.normalTracks and mpc.tracks.normalTracks[gi] ~= nil
         local tr = exists and mpc.tracks.normalTracks[gi]
@@ -1416,6 +1424,10 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
         elseif note == BTN.note and shift then probeScale()
         elseif note == BTN.note then setMode("note")
         elseif note == BTN.step and shift then probeEvents()
+        elseif note == BTN.step and mode == "step" then       -- STEP SEQ again: a clip for the track now selected
+            ensureClip(); launchSelectedClip()
+            if snapMode then sendView(true); pollEvents() end
+            padCache = {}; paintAll()
         elseif note == BTN.step then setMode("step")
         elseif note == BTN.knobs then
             if not shift then

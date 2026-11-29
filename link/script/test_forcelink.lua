@@ -552,5 +552,26 @@ mpc.project = {GlobalAutomationFilterType = prop("Read")}
 N(0, 0x31); N(0, 0x09); Off(0, 0x31)
 check("SHIFT + CLIP: automation Read to Write", mpc.project.GlobalAutomationFilterType.value == "Write")
 
+-- 2026-11-29: a Live III track pick wins over the Force's older one; STEP SEQ again makes a clip; a numeric CreateNoteEvent
+mpc.tracks = mpc.tracks or {}
+mpc.tracks.currentTrack = mpc.tracks.currentTrack or {Type = prop("Drum")}
+mpc.tracks.currentTrack.Index = prop(0)
+mpc.clipMatrix.SelectTrack = function(i) calls[#calls + 1] = "cm.SelectTrack " .. i end
+N(0, 0x03)                                              -- MATRIX
+ForceLink.HandleTimer()
+N(0, 96 + 0)                                            -- Force picks track 1
+mpc.tracks.currentTrack.Index.value = 3                 -- then the Live III picks track 4
+ForceLink.HandleTimer()
+calls = {}
+N(0, 0x75)
+check("STEP SEQ keeps the Live III's newer track pick", has(calls, "cm.SelectTrack 3") and not has(calls, "cm.SelectTrack 0"))
+mpc.clipMatrix.HasClip = function() return false end
+mpc.clipMatrix.GetSelectedClipColumn = function() return 3 end
+mpc.clipMatrix.GetSelectedClipRow = function() return 0 end
+mpc.clipMatrix.CreateClip = function(c, r) calls[#calls + 1] = "CreateClip " .. c .. "," .. r; return true end
+calls = {}
+N(0, 0x75)
+check("STEP SEQ pressed again makes a clip on the empty slot", has(calls, "CreateClip 3,0"))
+
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)
