@@ -17,7 +17,7 @@ end
 clips[0][1] = {Colour = prop(0xFFFF0000), State = prop(2)}        -- red clip, Ready (stopped)
 
 local aperture = {}
-for _, f in ipairs({"SetColumns", "SetRows", "SetLabel", "Show", "Hide", "TriggerClip", "TriggerRow",
+for _, f in ipairs({"SetColumns", "SetRows", "SetLabel", "Show", "Hide", "TriggerClip", "TriggerRow", "SelectClip",
                     "StopClipsOnTrack", "SelectTrack", "MoveUp", "MoveDown", "MoveLeft", "MoveRight"}) do
     aperture[f] = function(...) calls[#calls + 1] = f .. " " .. table.concat({...}, ",") end
 end
@@ -101,6 +101,7 @@ check("OLED 1 shows the Live III's knob 1 of bank 1 (Q-link 12)", has(sent, stri
 sent, calls = {}, {}
 ForceLink.HandleMIDINoteOn(9, 54 + 8, 127)            -- pad row 1 col 0
 check("pad press triggers clip (0,1)", has(calls, "TriggerClip 0,1"))
+check("pad press selects the clip before launching it", has(calls, "SelectClip 0,1"))
 sent, calls = {}, {}
 ForceLink.HandleMIDINoteOn(0, 0x26, 127); ForceLink.HandleMIDINoteOn(9, 54 + 8, 127); ForceLink.HandleMIDINoteOff(0, 0x26, 0)
 check("DELETE + pad deletes the clip, no launch", has(calls, "DeleteClip 0,1") and not has(calls, "TriggerClip"))

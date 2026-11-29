@@ -1363,6 +1363,8 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
                 tui(ok and "Clip copied" or "Copy failed")
             end
         elseif aperture then
+            -- select and launch, as Akai's own scripts do: STEP SEQ (and MPC's edit views) then follow the clip just launched
+            if aperture.SelectClip then pcall(aperture.SelectClip, i % 8, math.floor(i / 8)) end
             aperture.TriggerClip(i % 8, math.floor(i / 8))
         end
     elseif channel == 0 then
