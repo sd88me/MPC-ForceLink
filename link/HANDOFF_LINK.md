@@ -40,9 +40,9 @@ guard, restarted: patched fine on 3.10.1.12, guard back to 0. Same deploy: "note
 falls back to MPC's step mode and says so); popup guard (SHIFT / PLAY / STOP still work); OnLoad registers once; track
 count via SizeNormalTracks; new controls: SHIFT + REC retrospective record (needs the MPC preference "Retrospective
 Record"), SHIFT + COPY + pad duplicates the clip into the next empty slot below, COPY + row launch duplicates the scene,
-SHIFT + CLIP automation Read / Write (replaces the old independence probe). Item 3 (track highlight) NOT changed: whether
-clip columns follow the global index or normalTracks is unproven; the script now logs a `TRACKS` line to settle it with a
-MIDI track in the project.
+SHIFT + CLIP automation Read / Write (replaces the old independence probe). Item 3 (track highlight) not needed here: device 2026-11-29 (3.10.1.12), a MIDI track at index 2 of 4 is in
+normalTracks and currentTrack.Index = clip column = normalTracks index (`TRACKS` log lines). Not checked: submix / return /
+audio tracks. Deployed 2026-11-29.
 1. **DONE, on the Live III; user-checked 2026-11-29 (recording clip shows red): clip state from `clipProperties[c][r].State`, not the global-matrix poll.** `clipStatus()` reads the State property (0/1 = no clip, 2 = stopped, 3/6/9 = queued, 4/5/10/11 = playing, 7/8 = recording, shown red); a once-a-second check of one slot against `HasClip` falls back to the matrix functions after 3 disagreements. Was: `clipStatus()` (~121-133) polls
    `HasClip/ClipIsPlaying/...` because "the enum order is unknown"; `stateName()` (~78) has a wrong guessed order. The
    enum is known (C2): 0 NoSlot, 1 Empty, 2 Ready, 3 WillPlay, 4 Playing, 5 WillStopPlaying, 6 WillRecord, 7 Recording,
