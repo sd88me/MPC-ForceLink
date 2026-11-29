@@ -8,7 +8,9 @@ stepsnap. Fixed on the way: clip rows were numbered one off (FINDINGS 40); leavi
 from the MATRIX pads (a melodic `notemap` was sent after `notemap off`). New: MATRIX track buttons select the track on
 the Live III again; double press of a track button on the Force's STEP SEQ page does the same from there.
 Still open:
-- No playhead on the page.
+- Playhead: DONE, user-checked 2026-11-30 (script `indep.clock` -> `seq clock <ticks> <bpm x 100>` -> flseq). It is
+  counted, not read from the clip: it assumes a clip's position runs with the sequence's playhead from the beat it was
+  seen to start on. The page does not turn with it.
 - Live playing of the Force's track while the Live III is on another: lane pads only sound when that track is the armed
   one. Needs the per-track MIDI input route (item 9, FINDINGS 34).
 - A stopped clip with notes starts on a second STEP SEQ press, not when the page opens (an empty selected slot gets a new
@@ -16,6 +18,8 @@ Still open:
 - Drum lane colours of a plugin never seen as MPC's current track are the patch's red.
 - 16 lanes only (no pad banks B-D). Several notes written back to back were undone by one Undo (seen once).
 - The bridge was loaded again after reboots, but only checked after the USB SSH stick had been run.
+- `link/forcelink bridge build | install | status | remove` (bridge.sh, pinned upstream commit): build and status run
+  for real, install / remove only against stand-in ssh / scp; not yet run on the device.
 
 # Earlier: 2026-11-14 session (branch native-step-seq, merged to main; on the devices)
 Learning from zsoltf/mpc-3-ce (CE firmware for Gen1 MPC Live II: native code injected into MPC calls MPC's own clip /

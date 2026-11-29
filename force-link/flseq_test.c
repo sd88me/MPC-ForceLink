@@ -96,6 +96,19 @@ int main(int argc, char **argv) {
     check("stopped clips: the slot asked for is shown", s.row == 2);
     flseq_command(&s, "show 1 1 0 64 127"); tick(&s);
     check("asking for another slot of the same track moves to it", s.row == 1);
+    flseq_command(&s, "show 1 2 0 64 127"); tick(&s);
+    flseq_command(&s, "clock 1200 12000"); flseq_tick(&s, now);
+    check("the playhead is green on the clip's step (tick 1200 = step 6)", is(&s, 5, 0, 127, 0));
+    flseq_tick(&s, now += 250);                                    // 480 ticks later at 120 bpm
+    check("and moves on at the tempo between the script's messages", is(&s, 7, 0, 127, 0) && !is(&s, 5, 0, 127, 0));
+    flseq_command(&s, "clock 15600 12000"); flseq_tick(&s, now);   // clip length 15360: wraps to tick 240
+    check("it wraps with the clip", is(&s, 1, 0, 127, 0));
+    flseq_command(&s, "clock 7680 12000"); flseq_tick(&s, now);
+    check("a playhead on the other page is not drawn", !is(&s, 0, 0, 127, 0));
+    flseq_command(&s, "clock 1200 12000"); flseq_tick(&s, now); flseq_tick(&s, now += 1500);
+    check("no word from the script for a second: no playhead", !is(&s, 5, 0, 127, 0) && !is(&s, 17, 0, 127, 0));
+    flseq_command(&s, "clock 1200 12000"); flseq_command(&s, "clock -1 0"); flseq_tick(&s, now);
+    check("stopped: no playhead", !is(&s, 5, 0, 127, 0));
     flseq_command(&s, "off"); sent[0] = 0; flseq_pad(&s, 1, 100);
     check("off: pads do nothing", !sent[0]);
     ready = 0; script[0] = 0; tick(&s);

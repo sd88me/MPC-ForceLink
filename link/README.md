@@ -58,6 +58,12 @@ With [MPC Clip Bridge](https://github.com/stampman3000-jpg/mpc-clip-bridge) inst
 MPC 3.10.1.12, its Gen 2 build reports as untested upstream, verified here 2026-11-29), STEP SEQ edits the clip of the
 track picked **on the Force**, and the Live III stays where it is. `flsurf` talks to the bridge (`force-link/flseq.c`):
 it shows and edits the clip, the script picks the track, lanes and page.
+
+The bridge is optional and separate from force-link. `link/forcelink bridge install` (needs Docker and a network; the
+Live III reachable over SSH) fetches the one commit tested with force-link, builds it, and runs the bridge's own
+installer, which restarts MPC (it asks first). `bridge status` shows what it answers, `bridge remove` uninstalls it. It
+only arms on MPC builds it knows (tested here: Live III, MPC 3.10.1.12); on any other it stays inert and STEP SEQ works
+as before. The commit is pinned in `link/bridge.sh`.
 - On this page the track buttons pick only the Force's track (in MATRIX and NOTE they also select it on the Live III).
   Press a track button twice quickly to select that track on the Live III from this page.
   LEFT / RIGHT page two bars; UP / DOWN (or SHIFT + lower 7 / 8) change octave.
@@ -68,5 +74,8 @@ it shows and edits the clip, the script picks the track, lanes and page.
   get drum lanes by plugin name (the list in `flseq.c` follows that patch's table). SHIFT + STEP SEQ overrides it.
 - Lane pads sound only when the Force's track is the one armed track (or nothing is armed and it is MPC's track). With the
   Live III on the same track and one other track armed, the arm moves to it (when the page opens or a selection changes).
-- No playhead on this page yet. Without the bridge STEP SEQ works as before, on MPC's current track.
+- While the shown clip plays, its current step is green. Scripts cannot read a clip's position, so it is counted from the
+  sequence's playhead since the clip was seen to start (to the beat); a clip not seen starting is taken to be in step
+  with the sequence. The page does not turn with the playhead (LEFT / RIGHT). Checked by hand 2026-11-30.
+- Without the bridge STEP SEQ works as before, on MPC's current track.
 

@@ -22,7 +22,7 @@ int flseq_drum_plugin(const char *p) {
 
 void flseq_init(flseq *s, flseq_io io) {
     memset(s, 0, sizeof *s);
-    s->io = io; s->kind = -1; s->row = -1;
+    s->io = io; s->kind = -1; s->row = -1; s->clock = -1;
     for (int i = 0; i < 16; i++) s->lanes[i] = 48 + i;
     for (int i = 0; i < 64; i++) s->held_note[i] = -1;
     memset(s->drum, -1, sizeof s->drum);
@@ -125,6 +125,11 @@ static void paint(flseq *s) {
         if (s->level == i + 1) set(s, level, 127, 127, 127);
         else vel_colour(s, level, (127 * (i + 1) + 8) / 16);
     }
+    if (s->clock >= 0 && s->has_clip && s->len > 0 && s->now - s->clock_at < 1000) {   // silent script: no playhead
+        long long t = s->clock + (s->now - s->clock_at) * s->bpm100 * 960 / 6000000;
+        long long st = t % s->len / FLSEQ_STEP - s->page * 32;
+        if (st >= 0 && st < 32) set(s, (int)st, 0, 127, 0);                               // green, as the real Force
+    }
     s->left = s->page > 0; s->right = s->page + 1 < pages(s);
 }
 
@@ -179,6 +184,7 @@ static void hello(flseq *s) {
 }
 
 void flseq_tick(flseq *s, long long now) {
+    s->now = now;
     if (now >= s->next_hello) { hello(s); s->next_hello = now + (s->active ? 150 : s->avail ? 1000 : 3000); }
     if (s->avail && now >= s->next_tracks) { read_tracks(s); s->next_tracks = now + 1500; }
     if (s->avail && s->active && now >= s->next_clip) { read_clip(s); s->next_clip = now + 1000; }
@@ -246,7 +252,7 @@ void flseq_command(flseq *s, const char *a) {
     } else if (sscanf(a, "show %d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) == 5 && v[0] >= 0 && v[0] < FLSEQ_MAX_TRACKS) {
         if (!s->active || v[0] != s->col) {                  // another track: nothing of the old one may show
             for (int p = 0; p < 64; p++) audition_off(s, p);
-            s->row = -1; s->page = 0; s->nnotes = 0; s->has_clip = 0; s->len = 0; s->kind = -1; s->have_colours = 0;
+            s->row = -1; s->page = 0; s->nnotes = 0; s->has_clip = 0; s->len = 0; s->kind = -1; s->have_colours = 0; s->clock = -1;
         } else if (v[1] != s->pref_row) {                    // another slot asked for: choose again
             s->row = -1; s->page = 0; s->nnotes = 0; s->has_clip = 0; s->len = 0;
         }
@@ -272,6 +278,9 @@ void flseq_command(flseq *s, const char *a) {
         s->kind = !strcmp(a + 5, "drum") ? 1 : !strcmp(a + 5, "melodic") ? 0 : -1;
     } else if (!strncmp(a, "audition ", 9)) {
         s->audition = atoi(a + 9) != 0;
+    } else if (!strncmp(a, "clock ", 6)) {                       // "clock <ticks since the clip started> <bpm x 100>"
+        long long t; int bpm;
+        if (sscanf(a + 6, "%lld %d", &t, &bpm) == 2) { s->clock = t < 0 ? -1 : t; s->bpm100 = bpm; s->clock_at = s->now; }
     }
     if (s->active) paint(s);
 }

@@ -38,6 +38,8 @@ typedef struct {
     int page, sel, level /* fixed velocity level 1-16, 0 = the press's velocity */;
     int held_note[64];                       // audition: note sounding from this pad, -1 none
     long long next_hello, next_clip, next_tracks;
+    // playhead: the shown clip's position as the script last gave it, carried on from there at the tempo
+    long long now, clock_at, clock; int bpm100;   // clock: ticks since the clip started, -1 none
     // output
     uint8_t frame[64][3]; int left, right;
     char reply[FLSEQ_REPLY];

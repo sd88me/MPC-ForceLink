@@ -1119,7 +1119,7 @@ local function listenGrid()
             local p = clipProps[col] and clipProps[col][row]
             if p then
                 p.Colour:listen(function() paintPad(col, row) end, deviceName)
-                p.State:listen(function() paintPad(col, row) end, deviceName)
+                p.State:listen(function() paintPad(col, row); indep.slot(col, row) end, deviceName)
             end
         end
     end
@@ -1478,7 +1478,7 @@ end
 function ForceLink.HandleMIDICC(channel, cc, value) end
 
 
-local function recLed()      -- REC bright while recording or overdubbing; UNDO / STOP / STOP ALL dim
+local function recLed()      -- REC bright while recording or overdubbing; UNDO / STOP / STOP ALL / KNOBS dim
     local rs, od = mpc.sequencer.RecordState, mpc.sequencer.OverdubState
     local on = (rs and rs.value) or (od and od.value)
     setLed(BTN.rec, on and 3 or 1)
@@ -1487,6 +1487,7 @@ local function recLed()      -- REC bright while recording or overdubbing; UNDO 
     for n, name in pairs(PASS) do if LOWER[name] then setLed(n, (LOWER[name] == lowerMode or heldBtn[n]) and 3 or 1) end end
     local me = mpc.sequencer.MetronomeEnabled
     setLed(BTN.tap, ((me and me.value) or heldBtn[BTN.tap]) and 3 or 1)
+    setLed(BTN.knobs, forcePage == 1 and 3 or 1)                 -- KNOBS: dim on Q-link page 1, bright on page 2
 end
 
 -- Once a second, one clip slot: its State property must agree with the matrix's HasClip. Three disagreements in a row = the
@@ -1680,6 +1681,56 @@ function indep.toggleDrum()
     tui("Force: " .. name .. " = " .. (drum and "drum pads" or "melodic"))
     indep.send()
 end
+-- The playhead. Scripts cannot read a clip's own position, so it is counted from the sequence's playhead since the clip
+-- was seen to start, on that beat; a clip not seen starting is taken to be in step with the sequence.
+indep.starts, indep.waiting = {}, {}
+function indep.pos()                          -- the playhead, carried on over the sequence's loop
+    local sq = mpc.sequencer
+    local p = sq.PlayheadPosition and call(sq.PlayheadPosition)
+    if type(p) ~= "number" then return nil end
+    if indep.last and p < indep.last then
+        local len = (call(sq.GetEndOrLoop) or 0) - (call(sq.GetLoopStart) or 0)
+        indep.loops = (indep.loops or 0) + (len > 0 and len or indep.last)
+    end
+    indep.last = p
+    return math.floor(p + (indep.loops or 0))
+end
+function indep.running()
+    local pl = mpc.sequencer and mpc.sequencer.Playing
+    if pl and pl.value then return true end
+    indep.starts, indep.waiting, indep.last, indep.loops = {}, {}, nil, nil   -- the next PLAY starts everything together
+    return false
+end
+function indep.saw(col, row, playing)
+    local key = col .. "," .. row
+    if not playing then
+        indep.waiting[key], indep.starts[key] = true, nil
+    elseif indep.waiting[key] then
+        local p = indep.pos()
+        if p then
+            indep.waiting[key], indep.starts[key] = nil, math.floor((p + 120) / 960) * 960
+            print(string.format("ForceLink: clip %s started on tick %d", key, indep.starts[key]))
+        end
+    end
+end
+function indep.slot(col, row)                 -- a clip of the matrix window changed state (global rows, as TriggerClip)
+    if not indep.running() then return end
+    local s, gc, gr = stateOf(col, row), globalPos(col, row)
+    if s and gc and gr then indep.saw(gc, gr, s == 4 or s == 5 or (s >= 7 and s <= 11)) end
+end
+function indep.clock()
+    local running = indep.running()
+    local p = running and indep.pos()
+    if not indep.on then return end
+    local cm, row = mpc.clipMatrix, indep.row
+    local playing = p and row and row >= 1 and cm and cm.ClipIsPlaying and call(cm.ClipIsPlaying, forceTrack, row) == true
+    if running and row and row >= 1 then indep.saw(forceTrack, row, playing) end
+    if not playing then return once("clock", "seq clock -1 0") end
+    local bpm = call(mpc.sequencer.GetBPM) or 120
+    local t = math.max(0, indep.pos() - (indep.starts[forceTrack .. "," .. row] or 0))
+    indep.sent.clock = nil
+    text(string.format("seq clock %d %d", t, math.floor(bpm * 100 + 0.5)))
+end
 -- flsurf's lines (plain text: no byte MPC cannot pass to a script, FINDINGS 36)
 function indep.heard(line)
     local what, a, b = line:match("^(%a+) (%d+) ?(%d*)$")
@@ -1724,6 +1775,7 @@ function ForceLink.HandleTimer()
     end
     contextChanged()
     if indep.on then indep.send(ticks % 16 == 0) elseif not indep.avail and ticks % 20 == 2 then text("seq hello") end
+    indep.clock()
     for key, at in pairs(pendingDel) do                -- the library never answered: drop it, the next tap asks again
         if ticks - at > DEL_WAIT then pendingDel[key] = nil; print("ForceLink: no string for " .. key .. ", delete dropped") end
     end

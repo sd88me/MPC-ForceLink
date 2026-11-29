@@ -728,6 +728,43 @@ clock = clock + 100; N(0, 96 + 5); clock = clock + 100; N(0, 96 + 5)
 check("indep: a double press on a track that does not exist does nothing", selects == 1)
 dev.timer.Now = oldNow
 end
+sent = {}; for _ = 1, 8 do ForceLink.HandleTimer() end
+local first = has(sent, "CC 1 3") and 3 or 1
+check("KNOBS is lit", has(sent, "CC 1 " .. first))
+sent = {}; N(0, 0x01); ForceLink.HandleTimer()
+check("KNOBS changes brightness with the Q-link page", has(sent, "CC 1 " .. (4 - first)))
+sent = {}; N(0, 0x01); ForceLink.HandleTimer()
+check("KNOBS back again", has(sent, "CC 1 " .. first))
+do  -- playhead: ticks since the shown clip started, from the sequence's playhead
+local sq, cm = mpc.sequencer, mpc.clipMatrix
+local old = {sq.PlayheadPosition, sq.GetEndOrLoop, sq.GetLoopStart, sq.GetBPM, cm.ClipIsPlaying, sq.Playing.value}
+local pos, playing = 0, false
+sq.PlayheadPosition = function() return pos end
+sq.GetEndOrLoop = function() return 7680 end
+sq.GetLoopStart = function() return 0 end
+sq.GetBPM = function() return 128 end
+cm.ClipIsPlaying = function() return playing end
+sq.Playing.value = false; ForceLink.HandleTimer(); sq.Playing.value = true
+seq("row " .. 0 .. " 2")
+local shown
+for _, m in ipairs(sent) do local c = tostring(m):match("seq show (%d)") if c then shown = c end end
+N(0, 96 + 0); seq("row 0 2")
+playing = true; pos = 960; sent = {}; ForceLink.HandleTimer()
+check("playhead: a clip already playing counts with the sequence", has(sent, cmd("seq clock 960 12800")))
+playing = false; pos = 3000; sent = {}; ForceLink.HandleTimer()
+check("playhead: a stopped clip has none", has(sent, cmd("seq clock -1 0")))
+sent = {}; ForceLink.HandleTimer()
+check("playhead: said once", not has(sent, cmd("seq clock")))
+playing = true; pos = 3900; sent = {}; ForceLink.HandleTimer()
+check("playhead: a clip seen starting counts from that beat", has(sent, cmd("seq clock 60 12800")))
+pos = 7600; ForceLink.HandleTimer(); pos = 200; sent = {}; ForceLink.HandleTimer()
+check("playhead: carries on over the sequence's loop", has(sent, cmd("seq clock 4040 12800")))
+sq.Playing.value = false; sent = {}; ForceLink.HandleTimer()
+check("playhead: none while stopped", has(sent, cmd("seq clock -1 0")))
+sq.Playing.value = true; pos = 480; sent = {}; ForceLink.HandleTimer()
+check("playhead: after a new PLAY the clips are in step again", has(sent, cmd("seq clock 480 12800")))
+sq.PlayheadPosition, sq.GetEndOrLoop, sq.GetLoopStart, sq.GetBPM, cm.ClipIsPlaying, sq.Playing.value = table.unpack(old)
+end
 sent = {}; N(0, 0x03)
 check("indep: leaving the page hands the pads back", has(sent, cmd("seq off")))
 sent = {}; N(0, 0x75); seq("avail 0")
