@@ -617,3 +617,25 @@ Script sysex also arrives slowly: in STEP SEQ the library answered every GetSize
 sequence's lists, and states queued up (after 12 quick step entries the histogram replayed 48x1..48x12 one every
 0.84 s, 11 s behind). Fix (same day): reply per list only on change, resend every 10 s, ask for the sequence list only
 when the clip has none. Keep script-bound sysex to a few messages a second. (The exact delivery rate is not measured.)
+After the fix the user reported step entry lagging about 1 s, down from more than 20 s.
+
+## 37. `pads.IsPadVisible` does not reliably tell a drum plugin from a synth (2026-11-29, device, Live III MPC 3.10.1.12)
+Used to spot plugins with a drum pad layout (all report Type "Plugin"; 2026-11-14: 6W6 all 16 pads true, a synth all
+false). Not steady:
+- A synth plugin track went from "not visible" to "visible" with the same track and clip selected, and just after an
+  MPC start the same track read all 16 visible, then not, a second apart. STEP SEQ flipped between drum and melodic.
+- Remembering "once not visible = melodic" misread a drum plugin (8W8) read while its track was being set up or the
+  project was loading. (The script stopped asking after that, so whether it later read visible is unknown.)
+- What changes the answer is unknown (the MPC screen in view is one guess). Don't build a mode on it without a manual
+  override (ForceLink: SHIFT + STEP SEQ). Each call is a native call (a few ms): don't ask 16 of them on every tick.
+
+## 38. `clipMatrix.GetColumns` is not a dependable track count (2026-11-29, device, Live III MPC 3.10.1.12)
+It followed added tracks (1, 2, 3, 4) in earlier runs the same day, then in one run read 1, 0, 1 at load and never 2
+although a second track had been added and `mpc.tracks.normalTracks[1]` had its name. Counting the named
+`normalTracks[i]` from 0 (property reads, free) and taking the larger of the two fixed the Force's track buttons.
+
+## 39. The record-armed track receives a controller's notes, whichever track is selected (2026-11-29, device, Live III)
+With track 1 armed and track 2 selected from the script (`aperture.SelectTrack`), plain MIDI notes from the Force's pads
+still played track 1: selecting a track from a script did not move the arm (the MPC's multi-record button showed off).
+`mpc.tracks.normalTracks[i].SetRecArm(bool)` (dot call) works and reads back at once through `.RecArm.value`. ForceLink
+moves the arm to the picked track when exactly one track is armed; the user confirmed the pads then follow.
