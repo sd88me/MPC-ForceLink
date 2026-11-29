@@ -124,6 +124,22 @@ local function trk(f, i, v)
         if not ok then print("ForceLink: " .. setter .. " failed: " .. tostring(err)) end
     end
 end
+-- A track picked on the Force for NOTE / STEP SEQ: an armed track receives the pads whichever track is selected, so when
+-- exactly one track is armed the arm moves to the picked one. Several armed tracks are a choice of the user's: left alone.
+local function followArm(i)
+    local armed, exists = {}, false
+    for n = 0, 127 do
+        local ok, name = pcall(function() return mpc.tracks.normalTracks[n].Name.value end)
+        if not ok or not name or name == "" then break end
+        if n == i then exists = true end
+        if trk("GetTrackRecordArmed", n) then armed[#armed + 1] = n end
+    end
+    if not exists or #armed ~= 1 or armed[1] == i then return end
+    trk("SetTrackRecordArmed", i, true)
+    trk("SetTrackRecordArmed", armed[1], false)
+    print(string.format("ForceLink: record arm follows the Force: track %d -> %d (now %s, %s)", armed[1], i,
+          tostring(trk("GetTrackRecordArmed", armed[1])), tostring(trk("GetTrackRecordArmed", i))))
+end
 local function lowerPress(col)
     if lowerMode == "clipStop" then if aperture then aperture.StopClipsOnTrack(col) end return end
     local i = trackOf(col)
@@ -1045,7 +1061,7 @@ local function setMode(newMode)
     if (newMode == "note") ~= (mode == "note") then mapPads(newMode == "note") end
     mode = newMode
     armedClip = nil
-    if mode ~= "matrix" then selectInMpc(forceTrack) end           -- these pages play / edit MPC's current track
+    if mode ~= "matrix" then selectInMpc(forceTrack); followArm(forceTrack) end           -- these pages play / edit MPC's current track
     if mode == "step" then ensureClip(); launchSelectedClip() end
     snapMode = false
     if mode == "step" and snap.on and snapSupported() then
@@ -1394,7 +1410,10 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
             elseif aperture then aperture.TriggerRow(note - LAUNCH0) end
         elseif note >= TRACKSEL0 and note < TRACKSEL0 + 8 then
             forceTrack = trackOf(note - TRACKSEL0)
-            if mode ~= "matrix" and aperture then aperture.SelectTrack(note - TRACKSEL0) end   -- NOTE / STEP SEQ act on MPC's track
+            if mode ~= "matrix" and aperture then             -- NOTE / STEP SEQ act on MPC's track
+                aperture.SelectTrack(note - TRACKSEL0)
+                followArm(forceTrack)
+            end
         elseif note >= TRACKARM0 and note < TRACKARM0 + 8 then
             local c = note - TRACKARM0
             if shift and c >= 6 then print("ForceLink: SHIFT + lower button " .. (c + 1) .. (isDrumTrack() and ": drum track, no octave" or ": octave")) end

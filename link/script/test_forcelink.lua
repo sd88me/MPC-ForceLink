@@ -599,5 +599,25 @@ check("SHIFT + STEP SEQ sets a plugin track to drum", has(logged5, "plugin track
 check("SHIFT + STEP SEQ again sets it back to melodic", has(logged5, "plugin track 'Hand' set by hand: melodic"))
 check("a second named track counts although the matrix reports one column", has(logged5, "tracks (matrix columns) = 2"))
 
+-- the record arm follows a Force track pick (NOTE / STEP SEQ) while exactly one track is armed
+local function armTrack(name, on)
+    local tr = {Name = prop(name), RecArm = prop(on)}
+    tr.SetRecArm = function(v) tr.RecArm.value = v end
+    return tr
+end
+mpc.tracks.normalTracks = {[0] = armTrack("A", true), [1] = armTrack("B", false), [2] = armTrack("C", false)}
+local function armed() local s = "" for i = 0, 2 do s = s .. (mpc.tracks.normalTracks[i].RecArm.value and "1" or "0") end return s end
+N(0, 0x03); N(0, 96 + 1)
+check("arm: a track pick in MATRIX leaves the arm alone", armed() == "100")
+N(0, 0x75)
+check("arm: entering STEP SEQ arms the track the Force picked", armed() == "010")
+N(0, 96 + 2)
+check("arm: a track pick in STEP SEQ moves the single arm", armed() == "001")
+N(0, 96 + 5)
+check("arm: picking a track that does not exist keeps the arm", armed() == "001")
+mpc.tracks.normalTracks[0].RecArm.value = true
+N(0, 96 + 1)
+check("arm: with two tracks armed nothing moves", armed() == "101")
+
 print(fails == 0 and "ALL OK" or "FAILURES")
 os.exit(fails == 0 and 0 or 1)

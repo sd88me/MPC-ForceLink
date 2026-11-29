@@ -14,6 +14,8 @@ copy of MPC's state. Device-verified by the user:
 - 2026-11-29: a synth plugin's pads can start reporting visible; a plugin is a drum track only if all 16 are visible and
   it was never seen otherwise (same name and preset). That misreads some drum plugins (8W8 read before it had loaded):
   SHIFT + STEP SEQ sets the track by hand (kept until MPC restarts). Replaces the old event probe on that combo.
+- 2026-11-29: an armed track receives the pads whichever track is selected, so a single record arm follows the Force's
+  track pick (NOTE / STEP SEQ; not MATRIX; several armed tracks are left alone).
 - 2026-11-29: `clipMatrix.GetColumns` stayed 1 after a second track was added; the track rows also count named tracks.
 - flsurf `notemap lanes <16 notes>` / `notemap lanesel <lane>`: on the STEP SEQ page flsurf plays the 16 lane pads and the
   16 level pads itself (channel 15; drum tracks: note 36 + lane mapped to pad bank A's pads), copies on channel 16 select
