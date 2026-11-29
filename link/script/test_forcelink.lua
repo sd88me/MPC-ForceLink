@@ -89,6 +89,7 @@ local function has(list, pat) for _, v in ipairs(list) do if v:find(pat, 1, true
 local function padMsg(idx, r, g, b) return string.char(0x47, 0x7F, 0x40, 0x65, 0x00, 0x04, idx, r, g, b) end
 
 ForceLink.OnLoad()
+check("OnLoad tells flsurf notemap off", has(sent, string.char(0x7D, 0x46) .. "notemap off"))
 check("aperture found and set to 8x8", has(calls, "TUI ForceLink: aperture ok, clips ok") and has(calls, "SetColumns 8"))
 check("stopped clip painted dim red (row 1 col 0)", has(sent, padMsg(8, 19, 0, 0)))
 check("row launch 2 dim (row has a clip), 1 off", has(sent, "CC 57 1") and has(sent, "CC 56 0"))

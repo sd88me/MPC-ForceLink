@@ -1629,6 +1629,9 @@ local function report()
 end
 
 function ForceLink.OnLoad()
+    -- flsurf is a separate program and keeps its "pads are notes" setting across an MPC restart: a script that starts in MATRIX
+    -- must not inherit NOTE / STEP SEQ's (the Force's pads then played the current track as plain notes)
+    text("notemap off")
     if dev.mappings.script.SetHandleSysex then dev.mappings.script.SetHandleSysex(true) end      -- stepsnap's answers
     -- the step sequencer object and its tap / brightness functions (names checked at run time, logged by report())
     stepSeq = mpc.controlSurface.stepSequencer
