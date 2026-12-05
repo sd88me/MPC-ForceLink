@@ -457,6 +457,9 @@ captured when the script calls `events.GetSize()`; the event field offsets come 
 (offline); events go to the script as sysex (`mappings.script.SetHandleSysex`).
 
 ## 26. MPC numbers its 16 Q-links column-major (2026-10-25, device, Live III MPC 3.10.0.49)
+**Force knob order changed 2026-12-05** (user report: MPC Q-links 1-4 appeared on Force knobs 1, 5, 9, 13). The Force now
+shows MPC's numbering: page 1 = Q-links 1-8 = script 12-15, 8-11; page 2 = 9-16 = script 4-7, 0-3 (knob k of bank b =
+`4 * (3 - b) + k`). It no longer mirrors the Live III's knob rows described below. Offline tested; not yet confirmed on the device.
 The Live III's 4 knobs in Q-link bank b (0-3) are script Q-links `4 * (3 - j) + b` (j = knob 0-3, left to right;
 confirmed by the user: bank 1 = Cut Off, Resonance, Env Mod, Decay = 12, 8, 4, 0; bank 2 = 13, 9, 5, 1). A load or Q-link mode change updates all 16 at once, so the Force follows the Live III's bank only when exactly one
 Q-link changes on its own. `qlinks[i].GetPosition()` follows the value (0-127)

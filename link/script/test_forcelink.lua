@@ -95,8 +95,8 @@ check("stopped clip painted dim red (row 1 col 0)", has(sent, padMsg(8, 19, 0, 0
 check("row launch 2 dim (row has a clip), 1 off", has(sent, "CC 57 1") and has(sent, "CC 56 0"))
 check("arrows: only DOWN lit", has(sent, "CC 113 1") and has(sent, "CC 112 0"))
 check("empty slot painted off", has(sent, padMsg(9, 0, 0, 0)))
-check("page 1: knob 1 -> Q-link 12, knob 4 -> 0, knob 5 -> 13", has(calls, "qlink 16->12") and has(calls, "qlink 19->0")
-      and has(calls, "qlink 20->13"))
+check("page 1: knobs 1-8 = MPC Q-links 1-8 (script 12-15, 8-11)", has(calls, "qlink 16->12") and has(calls, "qlink 19->15")
+      and has(calls, "qlink 20->8") and has(calls, "qlink 23->11"))
 check("OLED 1 shows the Live III's knob 1 of bank 1 (Q-link 12)", has(sent, string.char(0x7D, 0x46) .. "qname 1 Q12|96|0"))
 
 sent, calls = {}, {}
@@ -132,8 +132,8 @@ check("PLAY LED lit while playing", has(sent, "CC 82 3"))
 sent = {}
 clips[0][1].State:set(4)                               -- Playing
 check("playing clip bright red", has(sent, padMsg(8, 102, 0, 0)))
-qlinks[4].ValueString:set("50%")                       -- bank 1, knob 3 (Q-link 4 * (3 - 2) + 0)
-check("Q-link value change redraws OLED 3 (name view)", has(sent, string.char(0x7D, 0x46) .. "qname 3 Q4|32|0"))
+qlinks[14].ValueString:set("50%")                      -- knob 3 (MPC Q-link 3)
+check("Q-link value change redraws OLED 3 (name view)", has(sent, string.char(0x7D, 0x46) .. "qname 3 Q14|112|0"))
 -- touching a Force knob shows the value view; pan values get a centre bar; half a second after release, the name
 sent = {}
 ForceLink.HandleMIDINoteOn(0, 0x53, 127)
@@ -459,12 +459,12 @@ ForceLink.HandleMIDINoteOn(0, 0x03, 127)
 local qbtn = {}
 mpc.controlSurface.qlink = {Hold = function() qbtn[#qbtn + 1] = "hold" end, Release = function() qbtn[#qbtn + 1] = "release" end}
 sent, calls = {}, {}
-qlinks[14].TargetName:set("")                           -- no target: shown by the Live III's number
+qlinks[4].TargetName:set("")                            -- no target: shown by MPC's number
 ForceLink.HandleMIDINoteOn(0, 0x01, 127); ForceLink.HandleMIDINoteOff(0, 0x01, 0)
-check("KNOBS: page 2, knobs 1, 2, 5 = Q-links 14, 10, 15", has(calls, "qlink 16->14") and has(calls, "qlink 20->15")
-      and has(sent, string.char(0x7D, 0x46) .. "qname 2 Q10|80|0")
-      and has(sent, string.char(0x7D, 0x46) .. "qname 5 Q15|120|0"))
-check("an empty Q-link shows the Live III's number (page 2 knob 1 = Q-LINK 9)", has(sent, string.char(0x7D, 0x46) .. "qname 1 Q-LINK 9|-1|0"))
+check("KNOBS: page 2, knobs 1, 2, 5 = script Q-links 4, 5, 0", has(calls, "qlink 16->4") and has(calls, "qlink 20->0")
+      and has(sent, string.char(0x7D, 0x46) .. "qname 2 Q5|40|0")
+      and has(sent, string.char(0x7D, 0x46) .. "qname 5 Q0|0|0"))
+check("an empty Q-link shows MPC's number (page 2 knob 1 = Q-LINK 9)", has(sent, string.char(0x7D, 0x46) .. "qname 1 Q-LINK 9|-1|0"))
 ForceLink.HandleMIDINoteOn(0, 0x31, 127); ForceLink.HandleMIDINoteOn(0, 0x01, 127); ForceLink.HandleMIDINoteOff(0, 0x01, 0)
 ForceLink.HandleMIDINoteOff(0, 0x31, 0)
 check("SHIFT + KNOBS holds the MPC Q-LINK button, release on KNOBS up", qbtn[1] == "hold" and qbtn[2] == "release")

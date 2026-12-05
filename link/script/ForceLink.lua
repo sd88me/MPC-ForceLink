@@ -1128,10 +1128,10 @@ end
 -- Q-links: MPC has 16 in 4 banks of 4 (the Live III shows one bank on its 4 knobs). The Force shows 2 pages of 8,
 -- independent of the Live III: page 1 = banks 1 + 2 (knobs 1-4, 5-8), page 2 = banks 3 + 4; KNOBS toggles.
 local forcePage = 0
--- MPC's Q-link numbering: the Live III's knob j (0-3, left to right) in bank b is Q-link 4 * (3 - j) + b
--- (device, 2026-10-25: bank 1 = 12, 8, 4, 0; bank 2 = 13, 9, 5, 1)
+-- MPC numbers its 16 Q-links column-major from the right: the script's index 12-15 are MPC's Q-links 1-4, 8-11 are
+-- 5-8, 4-7 are 9-12 and 0-3 are 13-16. The Force's knobs show them in that order: page 1 = Q-links 1-8, page 2 = 9-16.
 local function knobBank(k) return forcePage * 2 + (k >= 4 and 1 or 0) end
-local function knobQ(k) return 4 * (3 - k % 4) + knobBank(k) end
+local function knobQ(k) return 4 * (3 - knobBank(k)) + k % 4 end
 local function knobOf(i) for k = 0, 7 do if knobQ(k) == i then return k end end end
 local qlinkHeld = false -- SHIFT + KNOBS holds the MPC's Q-LINK button until KNOBS is released
 
@@ -1152,7 +1152,7 @@ local function showQLink(i)
     if not ok or type(pos) ~= "number" then pos = -1 end
     local bi = isPan(value) and 1 or 0
     if not name or name == "" then
-        text(string.format("qname %d Q-LINK %d|-1|0", k + 1, knobBank(k) * 4 + k % 4 + 1)) -- no target: the Live's number
+        text(string.format("qname %d Q-LINK %d|-1|0", k + 1, knobBank(k) * 4 + k % 4 + 1)) -- no target: MPC's Q-link number
     elseif touched[k] or (valueUntil[k] or -1) >= ticks then
         text(string.format("qval %d %s|%d|%d", k + 1, value, math.floor(pos), bi))
     else
