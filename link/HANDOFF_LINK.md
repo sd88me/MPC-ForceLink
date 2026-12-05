@@ -1,5 +1,7 @@
 # Handoff: Force link (link setup; formerly "version B", renamed 2026-10-25)
 
+# 2026-12-05: Force Q-link order is MPC's numbering (FINDINGS 26); older notes below describing `4*(3-j)+b` are superseded
+
 # LATEST: 2026-11-30, STEP SEQ on the Force's own track (deployed, user-checked)
 With the MPC Clip Bridge installed, STEP SEQ edits the clip of the track picked on the Force while the Live III stays on
 its own (`force-link/flseq.c` + `flseq_run.c` in flsurf; `indep` in ForceLink.lua; behaviour: README "STEP SEQ on the
