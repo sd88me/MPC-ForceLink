@@ -1,5 +1,6 @@
 -- Offline test of ForceLink.lua against a mock of the MPC 3.10 scripting API (lua5.4 test_forcelink.lua).
--- The mock only models what the script uses; names follow MPC 3.10.0.49's registered API strings.
+-- The mock only models what the script uses; names and places follow Akai's MPC SDK api-reference.md (MPC 3.11),
+-- which agree with MPC 3.10.0.49's registered API strings.
 local sent, calls = {}, {}
 local function prop(v)
     local p = {value = v, fns = {}}
@@ -55,9 +56,9 @@ ForceLink = {
     },
     timer = {Start = function() end, Stop = function() end},
     clipMatrixAperture = aperture,
-    clipProperties = clips,
 }
 aperture.ToGlobalColumn = function(c) return c end
+aperture.clipProperties = clips            -- <dev>.clipMatrixAperture.clipProperties[column][row]
 aperture.ToGlobalRow = function(r) return r end
 aperture.CanMoveUp, aperture.CanMoveDown = prop(false), prop(true)
 aperture.CanMoveLeft, aperture.CanMoveRight = prop(false), prop(false)
@@ -196,7 +197,7 @@ check("STEP: pad tap taps step 10", stepTaps[#stepTaps] == 10)
 local jumps, padHits = {}, {}
 mpc.sequencer.JumpToPulse = function(p) jumps[#jumps + 1] = p end
 mpc.sequencer.IsPlaying = function() return false end
-mpc.controlSurface.pads.Tap = function(i, v) padHits[#padHits + 1] = i .. "@" .. v end
+mpc.controlSurface.pads.Press = function(i, v) padHits[#padHits + 1] = i .. "@" .. math.floor(v * 127 + 0.5) end   -- velocity 0-1
 mpc.controlSurface.pads.Release = function() end
 ForceLink.HandleMIDINoteOn(9, 54 + 16 + 2, 127)            -- row 2 col 2: bar B (bar 1) step 3, stopped
 check("STEP: bar B tap while stopped jumps to bar 2 (tap waits for it)", jumps[#jumps] == 3840 and stepTaps[#stepTaps] ~= 3)
@@ -214,7 +215,7 @@ mpc.sequencer.IsPlaying = function() return false end
 ForceLink.HandleMIDINoteOn(9, 54 + 7 * 8 + 1, 127)         -- bottom row col 1: MPC pad 2
 check("STEP: pad select plays pad 2 (1-based) at level 16", padHits[#padHits] == "2@127")
 ForceLink.HandleMIDINoteOn(9, 54 + 7 * 8 + 4, 127)         -- bottom row col 4: level 1
-check("STEP: velocity level 1 plays the selected pad softly", padHits[#padHits] == "2@7")
+check("STEP: velocity level 1 plays the selected pad softly", padHits[#padHits] == "2@8")   -- 1/16 of full velocity
 ForceLink.HandleMIDINoteOn(0, 0x03, 127)
 check("MATRIX again: clip pad repainted", has(sent, padMsg(8, 102, 0, 0)))
 
@@ -598,6 +599,24 @@ print = realPrint5
 check("SHIFT + STEP SEQ sets a plugin track to drum", has(logged5, "plugin track 'Hand' set by hand: drum"))
 check("SHIFT + STEP SEQ again sets it back to melodic", has(logged5, "plugin track 'Hand' set by hand: melodic"))
 check("a second named track counts although the matrix reports one column", has(logged5, "tracks (matrix columns) = 2"))
+-- normalTracks.Count (Akai's reference) is read instead of walking the names, when it is there
+do
+    local logged, realPrint = {}, print
+    print = function(x) logged[#logged + 1] = tostring(x) end
+    local reads = 0
+    local function track(name)   -- counts reads of Name only
+        local t = {Name = prop(name)}
+        return setmetatable({}, {__index = function(_, k) if k == "Name" then reads = reads + 1 end; return t[k] end})
+    end
+    local nt = {[0] = track("A"), [1] = track("B"), [2] = track("C")}
+    nt.Count = prop(3)
+    mpc.tracks.normalTracks = nt
+    reads = 0
+    ForceLink.HandleTimer()
+    print = realPrint
+    check("track count from normalTracks.Count, no name walk", has(logged, "tracks (matrix columns) = 3") and reads == 0)
+    mpc.tracks.normalTracks = nt
+end
 
 -- the record arm follows a Force track pick (NOTE / STEP SEQ) while exactly one track is armed
 local function armTrack(name, on)
@@ -779,6 +798,28 @@ sent = {}; N(0, 0x03)                                             -- back to MAT
 local last
 for _, m in ipairs(sent) do if tostring(m):find("notemap", 1, true) then last = m end end
 check("MATRIX after drum NOTE: the last pad layout flsurf gets is off", last == cmd("notemap off"))
+end
+
+-- OnUnload / OnLoad: MPC keeps mappings and listeners across OnUnload and calls OnLoad again on reconnection (Akai's
+-- script-lifecycle.md), so OnUnload has to undo everything and a second OnLoad must not stack listeners
+do
+    local sm = ForceLink.mappings.script
+    local sysexOn, ccRemoved, reset = true, false, false
+    sm.SetHandleSysex = function(v) sysexOn = v end
+    sm.RemoveCCToScript = function(ch, cc) ccRemoved = ch == 0 and cc == 0x64 end
+    ForceLink.ResetControls = function() reset = true end
+    N(0, 0x04)                                                    -- NOTE mode on: pad quadrants mapped
+    local p = clips[0][1].State
+    local before = #p.fns
+    ForceLink.OnUnload()
+    check("unload: clip listeners removed", #p.fns == 0 and #qlinks[0].TargetName.fns == 0)
+    local left = 0
+    for k, v in pairs(padmap) do if v == "script" or tostring(k):sub(1, 4) == "c16:" then left = left + 1 end end
+    check("unload: script note mappings removed", left == 0)
+    check("unload: sysex off, encoder CC removed, direct mappings reset", sysexOn == false and ccRemoved and reset)
+    ForceLink.OnLoad()
+    check("reload: one listener per clip property again, not two", #p.fns == before and before > 0)
+    check("reload: sysex handled again", sysexOn == true)
 end
 
 print(fails == 0 and "ALL OK" or "FAILURES")

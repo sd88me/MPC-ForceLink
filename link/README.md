@@ -40,6 +40,10 @@ the OLEDs drawn like the real Force, KNOBS bank 1-8 / 9-16, PLAY / REC. Status a
 
 Offline tests: `script/test_forcelink.lua` (mock API), `../force-link/flsurf_test.c`, `combo_test.c`,
 `flswitch_test.c`, `oled_test.c`, `cmd_test.c`; `../build.sh` runs them.
+`script/check.sh` checks the script against Akai's MPC SDK (github.com/inmusic-software/mpc-sdk, clone in `AKAI_SDK`): Lua
+syntax, the mock tests, Akai's `check_controller_script.py`, and every API path the tests reach against Akai's
+`api-reference.md`. For MPC 3.11, `UNSIGNED=1 script/build.sh` builds the script with no checksum and no MPC binary. Load it
+with the **Unverified Controller Scripts** enhancement on. See `../docs/AKAI_SDK_REVIEW_PLAN.md`.
 
 The earlier Force-identity setup (the Live III's MPC posing as a Force, formerly "version A") is archived in
 `../archive/force-identity/` and git history.

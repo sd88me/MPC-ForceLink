@@ -16,6 +16,11 @@
 local deviceName = "ForceLink" -- must match the file name
 local port = 0                 -- the one Force Link output
 local dev = ForceLink
+-- Notes mapped to the script, so OnUnload can remove them again: MPC keeps mappings and listeners across OnUnload and
+-- calls OnLoad again on reconnection (Akai's script-lifecycle.md)
+local scriptNotes = {}   -- [channel * 128 + note] = true
+local function mapNote(ch, n) dev.mappings.script.AddNoteToScript(ch, n); scriptNotes[ch * 128 + n] = true end
+local function unmapNote(ch, n) dev.mappings.script.RemoveNoteToScript(ch, n); scriptNotes[ch * 128 + n] = nil end
 
 local PAD0, PADS = 54, 64
 local BTN = {play = 0x52, stop = 0x51, rec = 0x49, shift = 0x31,
@@ -27,7 +32,20 @@ local BTN = {play = 0x52, stop = 0x51, rec = 0x49, shift = 0x31,
 local QUAD = {2, 3, 0, 1}   -- checked 2026-10-24: the MPC's quadrant 0/1 are the bottom row
 -- Force buttons MPC already knows (mpc.force.<name>.Press / Release): handed straight to MPC, so they do what they do on
 -- a real Force (COPY, DELETE, SELECT, MUTE, SOLO, ARP, ...; with SHIFT too, which is passed on as well)
-local setLed          -- defined with the LED cache below
+local function sysex(bytes) dev.midiOut.SendMIDISysex(bytes, port) end
+local function text(cmd) sysex(string.char(0x7D, 0x46) .. cmd) end
+local function led(cc, value) dev.midiOut.SendMIDICC(0, cc, value, port) end
+-- button LEDs (CC on the Force: 0 off, 1 dim, 3 bright; Akai's force.json / buttons-and-leds.md), cached
+local ledCache = {}
+local function setLed(cc, v)
+    if ledCache[cc] == v then return end
+    ledCache[cc] = v
+    led(cc, v)
+end
+-- set further down, used by functions defined before them (top-level locals, not globals: see Akai's lua-environment.md)
+local laneSelRef, applyLanesRef   -- sendLaneSel / applyLanes
+local liveScale                   -- {type, root, third} from the library
+local snapOffSaid                 -- the "note reader off" message was shown
 local PASS = {[0x34] = "select", [0x7A] = "copy", [0x26] = "delete", [0x76] = "arp", [0x5B] = "mute", [0x5C] = "solo",
               [0x5D] = "recArm", [0x5E] = "clipStop", [0x74] = "launch", [0x7B] = "assignA", [0x7C] = "assignB",
               [0x35] = "tap", [0x23] = "load", [0x24] = "save", [0x25] = "edit", [0x09] = "clip", [0x0B] = "mixer",
@@ -80,9 +98,6 @@ local shift = false
 local blinkOn = false
 local padCache = {}
 
-local function sysex(bytes) dev.midiOut.SendMIDISysex(bytes, port) end
-local function text(cmd) sysex(string.char(0x7D, 0x46) .. cmd) end
-local function led(cc, value) dev.midiOut.SendMIDICC(0, cc, value, port) end
 
 local function argb(c)
     c = c or 0
@@ -128,7 +143,8 @@ end
 -- exactly one track is armed the arm moves to the picked one. Several armed tracks are a choice of the user's: left alone.
 local function followArm(i)
     local armed, exists = {}, false
-    for n = 0, 127 do
+    local okc, count = pcall(function() return mpc.tracks.normalTracks.Count.value end)  -- 128 slots always exist (Akai)
+    for n = 0, ((okc and type(count) == "number") and count or 128) - 1 do
         local ok, name = pcall(function() return mpc.tracks.normalTracks[n].Name.value end)
         if not ok or not name or name == "" then break end
         if n == i then exists = true end
@@ -315,9 +331,9 @@ local function mapNoteLayout(drum)
     text(drum and "notemap on" or melodicMapCommand())
     for n = PAD0, PAD0 + PADS - 1 do                   -- the channel-16 copies: to the script on melodic tracks
         if drum then
-            if dev.mappings.script.RemoveNoteToScript then dev.mappings.script.RemoveNoteToScript(15, n) end
+            if dev.mappings.script.RemoveNoteToScript then unmapNote(15, n) end
         else
-            dev.mappings.script.AddNoteToScript(15, n)
+            mapNote(15, n)
         end
     end
     heldPads = {}
@@ -364,13 +380,6 @@ local function paintNote()
     end
 end
 
--- button LEDs (CC on the Force: 0 off, 1 dim, 3 bright), cached
-local ledCache = {}
-function setLed(cc, v)
-    if ledCache[cc] == v then return end
-    ledCache[cc] = v
-    led(cc, v)
-end
 
 -- STEP SEQ page: 32 steps as two bars of MPC's own 16-step sequencer, plus pad select and 16 velocity levels.
 -- Scripts cannot read sequence events, so the bar MPC's step sequencer is on (the playhead's bar) is live and the other
@@ -460,12 +469,20 @@ local function paintStepLegacy()
     setLed(BTN.right, (pairIndex + 1) * 2 < numBars() and 1 or 0)
 end
 
--- Selecting a pad: pads.Tap(index 1-based, velocity) is what MPC counts as a hit (LastHitPad follows; checked on the
--- device 2026-10-24), so step entry then edits that pad. The velocity only affects how it plays: the API has no way to
--- set the step sequencer's entry velocity, and MPC's 16 LEVELS button is a toggle that proved too fragile to drive.
+-- Selecting a pad: a press on MPC's pad (1-based) is what MPC counts as a hit (LastHitPad follows; checked on the device
+-- 2026-10-24), so step entry then edits that pad. pads.Tap takes the pad only (Akai's api-reference.md): Press takes a
+-- 0-1 velocity, so the level is heard; the release follows on the next timer tick. The API still has no way to set the
+-- step sequencer's entry velocity, and MPC's 16 LEVELS button is a toggle that proved too fragile to drive.
+local pendingRelease = {}   -- MPC pads (1-based) pressed by the script, released on the next timer tick
 local function playSelectedPad(level)
-    local vel = math.max(1, math.floor(127 * level / 16))
-    call(mpc.controlSurface.pads.Tap, padIndex1(selectedPad), vel)
+    local idx = padIndex1(selectedPad)
+    local pads = mpc.controlSurface.pads
+    if pads.Press and pads.Release then
+        call(pads.Press, idx, math.max(1 / 127, math.min(1.0, level / 16)))
+        pendingRelease[#pendingRelease + 1] = idx
+    else
+        call(pads.Tap, idx)
+    end
 end
 
 -- a tap on MPC's own step button `step` (1-16) of bar `bar`: now if that bar is MPC's step view, else when it gets there
@@ -514,11 +531,6 @@ local fixedLevel                          -- nil: a new step gets the velocity i
 local pendingDel = {}                     -- "note:tick" -> timer tick the string was asked for
 local DEL_WAIT = 8                        -- ticks (2 s) an unanswered request is kept
 local lastViewSent = -100
-laneSelRef = nil      -- sendLaneSel, set below
-applyLanesRef = nil   -- applyLanes, set below (global: used by HandleMIDISysex and contextChanged, defined earlier)
-liveScale = nil   -- {type, root, third} from the library (global: HandleMIDISysex is defined before its users)
-
-snapOffSaid = nil     -- the "note reader off" message was shown (global, like applyLanesRef)
 
 local function bankA()
     local ok, b = pcall(function() return mpc.controlSurface.pads.CurrentBank.value end)
@@ -710,7 +722,6 @@ end
 
 -- Press(index, velocity) is documented to take the velocity; Tap(index, velocity) seemed to ignore it (all 16 levels
 -- sounded alike), so the pad is pressed now and released on the next timer tick
-local pendingRelease = {}
 local readd = {}    -- lane notes taken off the script's pad mapping while auditioned: {note, at tick}
 local ourHit            -- the pad number (1-based) we last pressed ourselves, to tell the Live III's own hits apart
 local ourPressTick   -- timer tick of our last press: a last-hit change soon after it is ours, not the Live III's
@@ -722,7 +733,7 @@ local function playSelected(level)
         local note = padNote(selectedPad)
         local rm, m = nil, dev.mappings.script
         if note >= PAD0 and note < PAD0 + PADS and m.RemoveNoteToScript then     -- else the script would swallow it as a pad
-            rm = note; m.RemoveNoteToScript(9, note)
+            rm = note; unmapNote(9, note)
             readd[#readd + 1] = {note = note, at = ticks + 3}
         end
         text(string.format("audition %d %d", note, math.max(1, math.min(127, math.floor(level * 127 / 16 + 0.5)))))
@@ -736,7 +747,7 @@ local function playSelected(level)
         call(pads.Press, idx, vel)
         pendingRelease[#pendingRelease + 1] = idx
     else
-        call(pads.Tap, idx, vel)
+        call(pads.Tap, idx)
     end
 end
 
@@ -786,8 +797,8 @@ local function clearLanes()
     if lanesOn then
         text("notemap off")
         if m.script.RemoveNoteToScript then
-            for i in pairs(LANE_PADS) do m.script.RemoveNoteToScript(15, PAD0 + i) end
-            for i in pairs(LEVEL_PADS) do m.script.RemoveNoteToScript(15, PAD0 + i) end
+            for i in pairs(LANE_PADS) do unmapNote(15, PAD0 + i) end
+            for i in pairs(LEVEL_PADS) do unmapNote(15, PAD0 + i) end
         end
     end
     lanesOn, lanesCmd, laneSelSent = false, nil, nil
@@ -809,8 +820,8 @@ local function applyLanes()
     end
     if drum then for l = 0, 15 do m.pads.AddNoteToVirtualPad(14, 36 + l, l) end end
     lanesDrum = drum
-    for i in pairs(LANE_PADS) do m.script.AddNoteToScript(15, PAD0 + i) end
-    for i in pairs(LEVEL_PADS) do m.script.AddNoteToScript(15, PAD0 + i) end
+    for i in pairs(LANE_PADS) do mapNote(15, PAD0 + i) end
+    for i in pairs(LEVEL_PADS) do mapNote(15, PAD0 + i) end
     text(cmd)
     lanesOn, lanesCmd, laneSelSent = true, cmd, nil
     print("ForceLink: STEP SEQ lanes played by flsurf (" .. (drum and "drum pads" or "notes") .. "): " .. cmd)
@@ -892,7 +903,12 @@ local function paintButtons()
     if type(ncols) ~= "number" or ncols <= 0 then ncols = mpc.tracks and mpc.tracks.GetCount and call(mpc.tracks.GetCount) end
     if type(ncols) ~= "number" then ncols = nil end
     -- the matrix's column count has stayed at 1 after a second track was added (device 2026-11-29): the named tracks count too
-    pcall(function()
+    -- normalTracks.Count (Akai's reference): one read instead of one name read per track; the name walk stays as the
+    -- fallback for a build without it
+    local okc, count = pcall(function() return mpc.tracks.normalTracks.Count.value end)
+    if okc and type(count) == "number" then
+        if count > (ncols or 0) then ncols = count end
+    else pcall(function()
         local named = 0
         while named < 128 do
             local t = mpc.tracks.normalTracks[named]
@@ -901,7 +917,7 @@ local function paintButtons()
             named = named + 1
         end
         if named > (ncols or 0) then ncols = named end
-    end)
+    end) end
     if ncols ~= lastCols then lastCols = ncols; print("ForceLink: tracks (matrix columns) = " .. tostring(ncols)) end
     for i = 0, 7 do
         setLed(LAUNCH0 + i, rowState[i] or 0)
@@ -954,7 +970,28 @@ end
 local lastContext
 local lastTrackLine
 local armedClip          -- {col, row}: STEP SEQ entered while stopped; launched by the next PLAY (Force or Live III)
-local launchSelectedClip -- defined below
+-- Like the Force: entering STEP SEQ while MPC plays launches the clip being edited (MPC's own launch, so it follows the
+-- launch quantise). Stopped, the clip is armed instead: the next PLAY (the Force's or the Live III's) launches it.
+-- A clip already playing or queued is left alone.
+local function clipLaunchable(cm, col, row)
+    return type(col) == "number" and type(row) == "number" and col >= 0 and row >= 0 and call(cm.HasClip, col, row)
+       and not call(cm.ClipIsPlaying, col, row) and not call(cm.ClipIsRecording, col, row) and call(cm.ClipIsStopped, col, row)
+end
+local function launchSelectedClip()
+    local cm = mpc.clipMatrix
+    if popupOpen() or not cm or not cm.TriggerClip or not cm.GetSelectedClipColumn then return end
+    local col, row = call(cm.GetSelectedClipColumn), call(cm.GetSelectedClipRow)
+    if not clipLaunchable(cm, col, row) then return end
+    local pl = mpc.sequencer and mpc.sequencer.Playing
+    if not (pl and pl.value) then
+        armedClip = {col, row}
+        print(string.format("ForceLink: STEP SEQ arms clip %d,%d for the next PLAY", col, row))
+        if mpc.ui and mpc.ui.ShowTUIFeedback then mpc.ui.ShowTUIFeedback("Force STEP SEQ: clip armed, starts with PLAY") end
+        return
+    end
+    local ok, err = pcall(cm.TriggerClip, col, row)
+    print(string.format("ForceLink: STEP SEQ launches clip %d,%d: %s %s", col, row, tostring(ok), tostring(err)))
+end
 local function contextKey()
     local cm = mpc.clipMatrix
     local t = mpc.tracks and mpc.tracks.currentTrack
@@ -1013,16 +1050,16 @@ end
 local function mapPads(toNotes)
     local m = dev.mappings
     if toNotes then
-        for n = 36, PAD0 + PADS - 1 do if m.script.RemoveNoteToScript then m.script.RemoveNoteToScript(9, n) end end
+        for n = 36, PAD0 + PADS - 1 do if m.script.RemoveNoteToScript then unmapNote(9, n) end end
         mapNoteLayout(isDrumTrack())
     else
         if noteDrum then mapNoteLayout(false) end    -- removes the drum pad mappings, but also sends flsurf a melodic layout
         text("notemap off")                          -- so this comes after it, or the pads go on playing notes
         if noteDrum == false and m.script.RemoveNoteToScript then
-            for n = PAD0, PAD0 + PADS - 1 do m.script.RemoveNoteToScript(15, n) end
+            for n = PAD0, PAD0 + PADS - 1 do unmapNote(15, n) end
         end
         noteDrum = nil
-        for n = PAD0, PAD0 + PADS - 1 do m.script.AddNoteToScript(9, n) end
+        for n = PAD0, PAD0 + PADS - 1 do mapNote(9, n) end
     end
 end
 
@@ -1038,28 +1075,6 @@ local function ensureClip()
     if ok ~= false then call(cm.SelectClip, col, row) end
 end
 
--- Like the Force: entering STEP SEQ while MPC plays launches the clip being edited (MPC's own launch, so it follows the
--- launch quantise). Stopped, the clip is armed instead: the next PLAY (the Force's or the Live III's) launches it.
--- A clip already playing or queued is left alone.
-local function clipLaunchable(cm, col, row)
-    return type(col) == "number" and type(row) == "number" and col >= 0 and row >= 0 and call(cm.HasClip, col, row)
-       and not call(cm.ClipIsPlaying, col, row) and not call(cm.ClipIsRecording, col, row) and call(cm.ClipIsStopped, col, row)
-end
-launchSelectedClip = function()
-    local cm = mpc.clipMatrix
-    if popupOpen() or not cm or not cm.TriggerClip or not cm.GetSelectedClipColumn then return end
-    local col, row = call(cm.GetSelectedClipColumn), call(cm.GetSelectedClipRow)
-    if not clipLaunchable(cm, col, row) then return end
-    local pl = mpc.sequencer and mpc.sequencer.Playing
-    if not (pl and pl.value) then
-        armedClip = {col, row}
-        print(string.format("ForceLink: STEP SEQ arms clip %d,%d for the next PLAY", col, row))
-        if mpc.ui and mpc.ui.ShowTUIFeedback then mpc.ui.ShowTUIFeedback("Force STEP SEQ: clip armed, starts with PLAY") end
-        return
-    end
-    local ok, err = pcall(cm.TriggerClip, col, row)
-    print(string.format("ForceLink: STEP SEQ launches clip %d,%d: %s %s", col, row, tostring(ok), tostring(err)))
-end
 -- PLAY with a clip armed: launch it (MPC starts the transport with it). Returns true when it did.
 local function launchArmed(why)
     local a = armedClip
@@ -1258,49 +1273,6 @@ local function move(dir)
 end
 
 
--- SHIFT + NOTE: walk what the script can reach, log every name that could hold the scale / root / pad layout
-local function probeScale()
-    local seen, hits, visited = {}, {}, 0
-    local function walk(v, path, depth)
-        if depth > 4 or visited > 4000 then return end
-        local ty = type(v)
-        if ty ~= "table" and ty ~= "userdata" then return end
-        if seen[v] then return end
-        seen[v] = true; visited = visited + 1
-        local mt = ty == "userdata" and getmetatable(v) or nil
-        local src = ty == "table" and v or (mt and type(mt.__index) == "table" and mt.__index) or nil
-        if not src then return end
-        for k, x in pairs(src) do
-            local name = tostring(k)
-            local p = path .. "." .. name
-            if name:lower():find("scale") or name:lower():find("root") or name:lower():find("key") or name:lower():find("base")
-               or name:lower():find("chrom") or name:lower():find("perform") or name:lower():find("layout") then
-                local val = ""
-                if type(x) ~= "function" and type(x) ~= "table" then val = " = " .. tostring(x) end
-                if type(x) == "table" or type(x) == "userdata" then
-                    local ok, vv = pcall(function() return x.value end)
-                    if ok and vv ~= nil then val = " .value = " .. tostring(vv) end
-                end
-                hits[#hits + 1] = p .. " (" .. type(x) .. ")" .. val
-            end
-            walk(x, p, depth + 1)
-        end
-    end
-    for _, nm in ipairs({"padPerform", "keyboardControl"}) do      -- found by the first run; dump them whole
-        local o = mpc.controlSurface[nm]
-        local src = type(o) == "table" and o or (getmetatable(o) and getmetatable(o).__index)
-        if type(src) == "table" then
-            for k, x in pairs(src) do
-                local val = ""
-                if type(x) ~= "function" then local ok, vv = pcall(function() return x.value end); val = ok and vv ~= nil and (" .value = " .. tostring(vv)) or (" = " .. tostring(x)) end
-                print("ForceLink: probeScale " .. nm .. "." .. tostring(k) .. " (" .. type(x) .. ")" .. val)
-            end
-        else print("ForceLink: probeScale " .. nm .. " is " .. type(o)) end
-    end
-    walk(mpc, "mpc", 0)
-    print("ForceLink: probeScale visited " .. visited .. " objects, " .. #hits .. " hits")
-    for i = 1, math.min(#hits, 80) do print("ForceLink: probeScale " .. hits[i]) end
-end
 
 local sceneJob            -- {row, at}: scene duplicate, CopyRow one tick after InsertRows
 
@@ -1398,7 +1370,6 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
             local fq = dev.mappings.controlSurface.qlinks            -- SHIFT = fine adjust on the Q-link knobs
             if fq and fq.SetQLinkFineAdjust then pcall(fq.SetQLinkFineAdjust, true) end
         elseif note == BTN.matrix then setMode("matrix")
-        elseif note == BTN.note and shift then probeScale()
         elseif note == BTN.note then setMode("note")
         elseif note == BTN.step and shift then toggleDrum()
         elseif note == BTN.step and indep.on then indep.again()
@@ -1765,7 +1736,7 @@ function ForceLink.HandleTimer()
     end
     for i = #readd, 1, -1 do
         if ticks >= readd[i].at then
-            if mode == "step" then dev.mappings.script.AddNoteToScript(9, readd[i].note) end
+            if mode == "step" then mapNote(9, readd[i].note) end
             table.remove(readd, i)
         end
     end
@@ -1808,104 +1779,12 @@ function ForceLink.HandleTimer()
     paintAll()
 end
 
--- one-time report of what the script found, to MPC's log (journalctl -u acvs) and screen
+-- one line to MPC's log (journalctl -u acvs) at load: what the script runs on
 local function report()
-    local parts = {"aperture=" .. tostring(aperture), "clipProps=" .. tostring(clipProps),
-                   "dev.clipMatrixAperture=" .. tostring(dev.clipMatrixAperture),
-                   "mpc.clipMatrix=" .. tostring(mpc.clipMatrix)}
-    if mpc.clipMatrix then
-        for k, v in pairs(mpc.clipMatrix) do parts[#parts + 1] = "clipMatrix." .. tostring(k) .. "=" .. type(v) end
-    end
-    if aperture then
-        local names = {}
-        for k, v in pairs(aperture) do names[#names + 1] = tostring(k) .. "=" .. type(v) end
-        table.sort(names)
-        parts[#parts + 1] = "aperture{" .. table.concat(names, ",") .. "}"
-    end
-    for name, obj in pairs({stepSequencer = stepSeq, padMappings = dev.mappings.pads, scriptMappings = dev.mappings.script}) do
-        if obj then
-            local names = {}
-            for k, v in pairs(obj) do names[#names + 1] = tostring(k) .. "=" .. type(v) end
-            table.sort(names)
-            parts[#parts + 1] = name .. "{" .. table.concat(names, ",") .. "}"
-        end
-    end
-    parts[#parts + 1] = "stepTap=" .. tostring(stepTap ~= nil) .. " stepBright=" .. tostring(stepBright ~= nil)
-    -- member lists for the next steps (Q-link modes, per-quadrant colours, 32-step page), one log line each
-    local function members(name, obj)
-        if type(obj) ~= "table" then print("ForceLink: members " .. name .. " = " .. type(obj)); return end
-        local names = {}
-        for k, v in pairs(obj) do names[#names + 1] = tostring(k) .. "=" .. type(v) end
-        table.sort(names)
-        print("ForceLink: members " .. name .. " {" .. table.concat(names, ",") .. "}")
-    end
-    local cs = mpc.controlSurface
-    members("mpc", mpc)
-    members("controlSurface", cs)
-    members("pads", cs.pads)
-    members("pads[0]", cs.pads and cs.pads[0])
-    members("qlinks", cs.qlinks)
-    members("qlinks[0]", cs.qlinks and cs.qlinks[0])
-    members("stepSequencerControl", mpc.stepSequencerControl)
-    members("currentSequence", mpc.currentSequence)
-    members("selectedClip", mpc.clipMatrix and mpc.clipMatrix.selectedClip)
-    members("tracks.currentTrack", mpc.tracks and mpc.tracks.currentTrack)
-    members("currentSequence.events", mpc.currentSequence and mpc.currentSequence.events)
-    members("selectedClip.events", mpc.clipMatrix and mpc.clipMatrix.selectedClip and mpc.clipMatrix.selectedClip.events)
-    members("force", mpc.force)
-    members("tracks", mpc.tracks)
-    members("tracks[0]", mpc.tracks and mpc.tracks[0])
-    members("tracks[1]", mpc.tracks and mpc.tracks[1])
-    members("engineMode", mpc.engineMode)
-    members("project", mpc.project)
-    members("aperture.trackProperties", aperture and aperture.trackProperties)
-    for _, n in ipairs({"copy", "mute", "solo", "arp", "undo", "play", "record"}) do members("cs." .. n, cs[n]) end
-    for _, n in ipairs({"undo", "copy", "delete", "arp", "mute", "solo", "recArm", "clipStop", "select", "launch", "assignA", "tap", "matrix", "pads"}) do
-        members("force." .. n, mpc.force and mpc.force[n])
-    end
-    members("controlSurface.qlink", cs.qlink)
-    members("sequencer", mpc.sequencer)
-    members("currentInstrument", mpc.tracks and mpc.tracks.currentTrack and mpc.tracks.currentTrack.currentInstrument)
-    for p = 0, 3 do
-        local ok, hex = pcall(cs.pads.LightRGBColor, p)
-        print("ForceLink: pads.LightRGBColor(" .. p .. ") = " .. tostring(ok) .. " " .. tostring(hex))
-    end
-    -- how existing events are read: size, then whatever indexing gives
-    local ev = mpc.currentSequence and mpc.currentSequence.events
-    if ev then
-        local ok, n = pcall(ev.GetSize)
-        print("ForceLink: currentSequence.events.GetSize() = " .. tostring(ok) .. " " .. tostring(n))
-        for _, i in ipairs({0, 1}) do
-            local e = ev[i]
-            print("ForceLink: events[" .. i .. "] = " .. type(e) .. " " .. tostring(e))
-            if type(e) == "table" then members("events[" .. i .. "]", e) end
-        end
-    end
-    local okp, pos = pcall(mpc.sequencer.PlayheadPosition)
-    print("ForceLink: PlayheadPosition() = " .. tostring(okp) .. " " .. tostring(pos))
-    for _, where in ipairs({"buttons", "button"}) do
-        local b = cs[where]
-        if type(b) == "table" then
-            members("controlSurface." .. where, b)
-            if b.GetButtons then
-                local ok, list = pcall(b.GetButtons)
-                local names = {}
-                if ok and type(list) == "table" then for _, v in pairs(list) do names[#names + 1] = tostring(v) end end
-                print("ForceLink: button names " .. table.concat(names, ","))
-            end
-        end
-    end
-    if mpc.clipMatrix and mpc.clipMatrix.Help then
-        local ok, h = pcall(mpc.clipMatrix.Help)
-        if ok and h then print("ForceLink: clipMatrix.Help " .. tostring(h)) end
-    end
-    if aperture and aperture.Help then
-        local ok, h = pcall(aperture.Help)
-        if ok and h then print("ForceLink: aperture.Help " .. tostring(h)) end
-    end
-    local p = clipProps and clipProps[0] and clipProps[0][0]
-    if p then parts[#parts + 1] = "clip00 colour=" .. tostring(p.Colour.value) .. " state=" .. tostring(p.State.value) end
-    print("ForceLink: " .. table.concat(parts, " "))
+    local ver = mpc.engine and call(mpc.engine.Version)       -- mpc.engine: 3.11 (Akai's reference); nil on 3.10
+    print(string.format("ForceLink: loaded on MPC %s; aperture %s, clips %s, step sequencer %s, %d Q-links",
+          tostring(ver), aperture and "ok" or "MISSING", clipProps and "ok" or "MISSING",
+          stepSeq and "ok" or "MISSING", call(mpc.controlSurface.qlinks.GetNumQLinks) or -1))
 end
 
 local loaded
@@ -1921,21 +1800,12 @@ function ForceLink.OnLoad()
     text("notemap off")
     text("seq off")
     if dev.mappings.script.SetHandleSysex then dev.mappings.script.SetHandleSysex(true) end      -- stepsnap's answers
-    -- the step sequencer object and its tap / brightness functions (names checked at run time, logged by report())
+    -- the step sequencer object and its tap / brightness functions (Akai: Tap(1-16), LightBrightness(1-16))
     stepSeq = mpc.controlSurface.stepSequencer
-    if stepSeq then
-        for _, n in ipairs({"Tap", "Press", "PressButton", "TapButton"}) do
-            if type(stepSeq[n]) == "function" then stepTap = stepSeq[n]; break end
-        end
-        for _, n in ipairs({"LightBrightness", "Brightness", "LightLevel"}) do
-            if type(stepSeq[n]) == "function" then stepBright = stepSeq[n]; break end
-        end
-    end
-    -- the per-device aperture: where exactly it lives is checked here and reported on the MPC screen
-    aperture = dev.clipMatrixAperture or (mpc.clipMatrix and mpc.clipMatrix.clipMatrixAperture)
-    -- 3.10.0.49: the per-device clip, scene and track properties hang off the aperture itself
-    clipProps = (aperture and aperture.clipProperties) or dev.clipProperties or
-                (mpc.clipMatrix and mpc.clipMatrix.clipProperties)
+    stepTap, stepBright = stepSeq and stepSeq.Tap, stepSeq and stepSeq.LightBrightness
+    -- the per-device aperture, reported on the MPC screen
+    aperture = dev.clipMatrixAperture
+    clipProps = aperture and aperture.clipProperties     -- [column][row], per Akai's api-reference.md (and 3.10.0.49)
     mpc.ui.ShowTUIFeedback("ForceLink: aperture " .. (aperture and "ok" or "MISSING") ..
                            ", clips " .. (clipProps and "ok" or "MISSING"))
     if aperture then
@@ -1945,14 +1815,14 @@ function ForceLink.OnLoad()
         if aperture.SetFollowsTUI then pcall(aperture.SetFollowsTUI, false) end -- our own window, not the screen's
         aperture.Show()
     end
-    for n = PAD0, PAD0 + PADS - 1 do dev.mappings.script.AddNoteToScript(9, n) end
+    for n = PAD0, PAD0 + PADS - 1 do mapNote(9, n) end
     -- every button note and the encoder go to the script, so nothing but NOTE-mode pads reaches the track as MIDI
-    for n = 0, 127 do dev.mappings.script.AddNoteToScript(0, n) end
+    for n = 0, 127 do mapNote(0, n) end
     dev.mappings.script.AddCCToScript(0, 0x64)
     for i = 0, 7 do
-        dev.mappings.script.AddNoteToScript(0, LAUNCH0 + i)
-        dev.mappings.script.AddNoteToScript(0, TRACKSEL0 + i)
-        dev.mappings.script.AddNoteToScript(0, TRACKARM0 + i)
+        mapNote(0, LAUNCH0 + i)
+        mapNote(0, TRACKSEL0 + i)
+        mapNote(0, TRACKARM0 + i)
     end
     listenGrid()
     listenQLinks()
@@ -1976,6 +1846,7 @@ function ForceLink.OnLoad()
 end
 
 function ForceLink.OnUnload()
+    if mode ~= "matrix" then setMode("matrix") end   -- OnLoad starts in MATRIX: leave NOTE / STEP SEQ's pad mappings first
     loaded = false
     dev.timer.Stop()
     mpc.sequencer.Playing:stopListening(deviceName)
@@ -1983,8 +1854,34 @@ function ForceLink.OnUnload()
         local p = mpc.sequencer[n]
         if p and p.stopListening then pcall(p.stopListening, p, deviceName) end
     end
+    local em = mpc.engineMode and mpc.engineMode.CurrentMode
+    if em and em.stopListening then pcall(em.stopListening, em, deviceName) end
+    if clipProps then
+        for col = 0, 7 do for row = 0, 7 do
+            local p = clipProps[col] and clipProps[col][row]
+            if p then p.Colour:stopListening(deviceName); p.State:stopListening(deviceName) end
+        end end
+    end
+    local qs = mpc.controlSurface.qlinks
+    for i = 0, math.min(16, call(qs.GetNumQLinks) or 0) - 1 do
+        local q = qs[i]
+        if q then q.TargetName:stopListening(deviceName); q.ValueString:stopListening(deviceName) end
+    end
+    -- nothing of MPC's left held: Force buttons passed on, the Q-LINK button, pads pressed for STEP SEQ
+    for note in pairs(heldBtn) do pass(note, false) end
+    if qlinkHeld then call(mpc.controlSurface.qlink.Release); qlinkHeld = false end
+    for i = #pendingRelease, 1, -1 do call(mpc.controlSurface.pads.Release, pendingRelease[i]); pendingRelease[i] = nil end
+    -- mappings: the script's notes and CC, sysex, and (ResetControls) the NOTE-mode pad quadrants and Q-link CCs
+    for k in pairs(scriptNotes) do dev.mappings.script.RemoveNoteToScript(k // 128, k % 128) end
+    scriptNotes = {}
+    local sm = dev.mappings.script
+    if sm.RemoveCCToScript then sm.RemoveCCToScript(0, 0x64) end
+    if sm.SetHandleSysex then sm.SetHandleSysex(false) end
+    call(dev.mappings.controlSurface.qlinks.SetQLinkFineAdjust, false)
+    call(dev.ResetControls)
     for row = 0, 7 do for col = 0, 7 do
         sysex(string.char(0x47, 0x7F, 0x40, 0x65, 0x00, 0x04, row * 8 + col, 0, 0, 0))
     end end
     if aperture then aperture.Hide() end
+    padCache, ledCache = {}, {}
 end
