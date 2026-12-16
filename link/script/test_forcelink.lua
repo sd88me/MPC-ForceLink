@@ -800,6 +800,57 @@ for _, m in ipairs(sent) do if tostring(m):find("notemap", 1, true) then last = 
 check("MATRIX after drum NOTE: the last pad layout flsurf gets is off", last == cmd("notemap off"))
 end
 
+-- MIXER: the 8 knobs set the volume / pan / sends of the tracks in the Force's window (normalTracks, Akai's reference)
+do
+    local function mt(name, vol, db, pan)
+        local t = {Name = prop(name), Type = prop("Plugin"), Volume = prop(vol), VolumeDB = prop(db), Pan = prop(pan),
+                   Send1 = prop(0), Send2 = prop(0), Send3 = prop(0), Send4 = prop(0)}
+        for _, k in ipairs({"Volume", "Pan", "Send1", "Send2", "Send3", "Send4"}) do t["Set" .. k] = function(v) t[k].value = v end end
+        return t
+    end
+    local function cmd(c) return string.char(0x7D, 0x46) .. c end
+    local saved = mpc.tracks.normalTracks
+    local nt = {[0] = mt("Bass", 0.5, -6, 0.5), [1] = mt("Keys", 1.0, 6, 0.3)}
+    nt.Count = prop(2)
+    mpc.tracks.normalTracks = nt
+    calls, sent = {}, {}
+    N(0, 0x0B)
+    check("MIXER: the knob CCs go to the script", has(calls, "cc 16") and has(calls, "cc 23"))
+    check("MIXER: OLED 1 = VOL of track 1", has(sent, cmd("qname 1 VOL Bass|64|0")))
+    check("MIXER: OLED 3 blank past the last track", has(sent, cmd("qname 3 |-1|0")))
+    check("MIXER: its LED lit", has(sent, "CC 11 3"))
+    ForceLink.HandleMIDINoteOff(0, 0x0B, 0)
+    sent = {}
+    ForceLink.HandleMIDICC(0, 0x10, 1); ForceLink.HandleMIDICC(0, 0x10, 1)
+    check("MIXER: knob 1 two steps up = volume 0.52", math.abs(nt[0].Volume.value - 0.52) < 1e-9)
+    check("MIXER: value view in dB", has(sent, cmd("qval 1 -6.0 dB|66|0")))
+    ForceLink.HandleMIDICC(0, 0x11, 1)
+    check("MIXER: volume stops at the top", nt[1].Volume.value == 1.0)
+    ForceLink.HandleMIDICC(0, 0x12, 1)                           -- knob 3: no track, nothing happens
+    sent = {}
+    N(0, 0x01)                                                   -- KNOBS: next = pan
+    check("MIXER: KNOBS -> pan (knob 2 still in its value view)", has(sent, cmd("qval 2 20L|38|1")) and has(calls, "TUI Force knobs: mixer PAN"))
+    sent = {}
+    ForceLink.HandleMIDICC(0, 0x11, 1)
+    check("MIXER: pan 0.31 shown as 19L, bipolar", math.abs(nt[1].Pan.value - 0.31) < 1e-9 and has(sent, cmd("qval 2 19L|39|1")))
+    nt[0].Pan.value = 0.496; ForceLink.HandleMIDICC(0, 0x10, 1)
+    check("MIXER: pan stops at the centre", nt[0].Pan.value == 0.5)
+    sent = {}
+    qlinks[12].ValueString:set("77")
+    check("MIXER: a Q-link change leaves the OLEDs alone", not has(sent, "Q12"))
+    nt[1].Name.value = "Lead"; sent = {}; for _ = 1, 4 do ForceLink.HandleTimer() end
+    check("MIXER: value view ends, a rename on the MPC shows", has(sent, cmd("qname 2 PAN Lead|39|1")))
+    check("MIXER: its LED does not flicker", not has(sent, "CC 11 1"))
+    calls, sent = {}, {}
+    N(0, 0x0B)                                                   -- MIXER again: back to the Q-links
+    check("MIXER off: Q-links mapped again, OLED 1 = Q-link", has(calls, "qlink 16->") and has(sent, "qname 1 Q"))
+    local before = nt[0].Volume.value
+    ForceLink.HandleMIDICC(0, 0x10, 1)
+    check("MIXER off: knob CCs no longer move the volume", nt[0].Volume.value == before)
+    ForceLink.HandleMIDINoteOff(0, 0x0B, 0)
+    mpc.tracks.normalTracks = saved
+end
+
 -- OnUnload / OnLoad: MPC keeps mappings and listeners across OnUnload and calls OnLoad again on reconnection (Akai's
 -- script-lifecycle.md), so OnUnload has to undo everything and a second OnLoad must not stack listeners
 do

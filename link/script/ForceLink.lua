@@ -1156,9 +1156,73 @@ local qlinkHeld = false -- SHIFT + KNOBS holds the MPC's Q-LINK button until KNO
 local touched, valueUntil = {}, {}   -- per Force knob 0-7
 local function isPan(v) return v == "C" or (v and v:match("^%d+[LR]$") ~= nil) end
 
+-- MIXER, as on a real Force: the 8 knobs set the volume, pan or a send of the 8 tracks in the Force's window and their OLEDs
+-- show the track and value. MIXER turns it on / off; KNOBS then picks Volume / Pan / Send 1-4. The knob CCs go to the script
+-- meanwhile, not to MPC's Q-links. Akai's reference: normalTracks[i].Volume / Pan / Send1-4 are fader positions 0.0-1.0
+-- (pan 0.5 = centre), VolumeDB is -100 for -INF and 0 for MIDI / CV tracks.
+local mixer = {on = false, param = 1, shown = {},
+               P = {{"Volume", "VOL"}, {"Pan", "PAN"}, {"Send1", "SEND1"}, {"Send2", "SEND2"}, {"Send3", "SEND3"}, {"Send4", "SEND4"}}}
+function mixer.track(k)            -- the track under knob k (a normalTracks entry), nil for an empty slot
+    local nt, i = mpc.tracks and mpc.tracks.normalTracks, trackOf(k)
+    if not (nt and i) then return nil end
+    local okc, count = pcall(function() return nt.Count.value end)
+    if okc and type(count) == "number" and i >= count then return nil end
+    local t = nt[i]
+    local okn, name = pcall(function() return t.Name.value end)
+    if not okn or not name or name == "" then return nil end
+    return t, name
+end
+function mixer.value(t, key)
+    local ok, v = pcall(function() return t[key].value end)
+    if ok and type(v) == "number" then return v end
+end
+function mixer.text(t, key, v)
+    if key == "Pan" then
+        local p = math.floor((v - 0.5) * 100 + 0.5)
+        return p == 0 and "C" or (p < 0 and (-p .. "L") or (p .. "R"))
+    end
+    local okt, ty = pcall(function() return t.Type.value end)
+    local db = key == "Volume" and not (okt and (ty == "MIDI" or ty == "CV")) and mixer.value(t, "VolumeDB")
+    if db then return db <= -100 and "-INF dB" or string.format("%.1f dB", db) end
+    return string.format("%d%%", math.floor(v * 100 + 0.5))
+end
+function mixer.show(k, force)
+    local t, name = mixer.track(k)
+    local msg = string.format("qname %d |-1|0", k + 1)              -- no track there: a blank OLED
+    if t then
+        local key, short = mixer.P[mixer.param][1], mixer.P[mixer.param][2]
+        local v = mixer.value(t, key)
+        local bar, bi = v and math.floor(v * 127 + 0.5) or -1, key == "Pan" and 1 or 0
+        if v and (touched[k] or (valueUntil[k] or -1) >= ticks) then
+            msg = string.format("qval %d %s|%d|%d", k + 1, mixer.text(t, key, v), bar, bi)
+        else
+            msg = string.format("qname %d %s %s|%d|%d", k + 1, short, (tostring(name):gsub("|", "/")), bar, bi)
+        end
+    end
+    if force or mixer.shown[k] ~= msg then mixer.shown[k] = msg; text(msg) end
+end
+function mixer.turn(k, value)      -- a knob step (relative: 1 up, 127 down) on the mixer page; SHIFT = fine
+    local t = mixer.track(k)
+    if not t then return end
+    local key = mixer.P[mixer.param][1]
+    local v = mixer.value(t, key)
+    if not v then return end
+    local nv = math.max(0, math.min(1, v + (value < 64 and value or value - 128) * (shift and 0.002 or 0.01)))
+    if key == "Pan" and (math.abs(nv - 0.5) < 0.004 or (v - 0.5) * (nv - 0.5) < 0) then nv = 0.5 end  -- pan stops at the centre
+    if nv ~= v then
+        local set = t["Set" .. key]
+        local ok, err
+        if set then ok, err = pcall(set, nv) else ok, err = pcall(function() t[key].value = nv end) end
+        if not ok then print("ForceLink: mixer Set" .. key .. " failed: " .. tostring(err)) end
+    end
+    valueUntil[k] = ticks + 2
+    mixer.show(k)
+end
+
 local function showQLink(i)
     local k = knobOf(i)
     if not k then return end
+    if mixer.on then return mixer.show(k) end
     local q = mpc.controlSurface.qlinks[i]
     if not q then return end
     local name = q.TargetName.value
@@ -1203,6 +1267,20 @@ local function listenQLinks()
         end, deviceName)
     end
     bindKnobs()
+end
+
+function mixer.set(on)
+    local m, sm = dev.mappings.controlSurface.qlinks, dev.mappings.script
+    mixer.on, mixer.shown = on, {}
+    for k = 0, 7 do
+        if on then
+            if m.RemoveInfiniteCCToQLink then m.RemoveInfiniteCCToQLink(0, 0x10 + k) end
+            sm.AddCCToScript(0, 0x10 + k)
+        elseif sm.RemoveCCToScript then sm.RemoveCCToScript(0, 0x10 + k) end
+    end
+    if on then for k = 0, 7 do mixer.show(k, true) end else bindKnobs() end
+    setLed(0x0B, on and 3 or 1)
+    tui(on and ("Force knobs: mixer " .. mixer.P[mixer.param][2] .. " (KNOBS = next)") or "Force knobs: Q-links")
 end
 
 -- SHIFT + STEP SEQ: the selected plugin track is a drum track / a melodic one, whatever MPC's pads report
@@ -1378,6 +1456,11 @@ function ForceLink.HandleMIDINoteOn(channel, note, velocity)
             if snapMode then sendView(true); pollEvents() end
             padCache = {}; paintAll()
         elseif note == BTN.step then setMode("step")
+        elseif note == BTN.knobs and mixer.on and not shift then   -- mixer page: KNOBS = the next of Volume / Pan / Sends
+            mixer.param = mixer.param % #mixer.P + 1
+            for k = 0, 7 do mixer.show(k, true) end
+            tui("Force knobs: mixer " .. mixer.P[mixer.param][2])
+        elseif note == 0x0B then pass(note, true); mixer.set(not mixer.on)   -- MIXER: MPC's mixer too, and the knob page
         elseif note == BTN.knobs then
             if not shift then
                 forcePage = 1 - forcePage                     -- KNOBS: Q-link page 1 (banks 1-2) <-> 2 (banks 3-4)
@@ -1439,6 +1522,7 @@ function ForceLink.HandleMIDINoteOff(channel, note, velocity)
         if fq and fq.SetQLinkFineAdjust then pcall(fq.SetQLinkFineAdjust, false) end
     end
     if channel == 0 and note ~= BTN.shift and PASS[note] then pass(note, false) end
+    if channel == 0 and note == 0x0B and mixer.on then setLed(0x0B, 3) end   -- MIXER stays lit while its page is on
     if channel == 0 and note == BTN.knobs and qlinkHeld then
         local q = mpc.controlSurface.qlink
         if q and q.Release then pcall(q.Release) end
@@ -1446,7 +1530,9 @@ function ForceLink.HandleMIDINoteOff(channel, note, velocity)
     end
 end
 
-function ForceLink.HandleMIDICC(channel, cc, value) end
+function ForceLink.HandleMIDICC(channel, cc, value)
+    if mixer.on and channel == 0 and cc >= 0x10 and cc <= 0x17 and not popupOpen() then mixer.turn(cc - 0x10, value) end
+end
 
 
 local function recLed()      -- REC bright while recording or overdubbing; UNDO / STOP / STOP ALL / KNOBS dim
@@ -1454,11 +1540,12 @@ local function recLed()      -- REC bright while recording or overdubbing; UNDO 
     local on = (rs and rs.value) or (od and od.value)
     setLed(BTN.rec, on and 3 or 1)
     for _, b in ipairs({BTN.undo, BTN.stop, BTN.stopAll}) do setLed(b, 1) end
-    for n in pairs(PASS) do setLed(n, heldBtn[n] and 3 or 1) end
+    for n in pairs(PASS) do if n ~= 0x0B then setLed(n, heldBtn[n] and 3 or 1) end end   -- MIXER: below
     for n, name in pairs(PASS) do if LOWER[name] then setLed(n, (LOWER[name] == lowerMode or heldBtn[n]) and 3 or 1) end end
     local me = mpc.sequencer.MetronomeEnabled
     setLed(BTN.tap, ((me and me.value) or heldBtn[BTN.tap]) and 3 or 1)
     setLed(BTN.knobs, forcePage == 1 and 3 or 1)                 -- KNOBS: dim on Q-link page 1, bright on page 2
+    setLed(0x0B, (mixer.on or heldBtn[0x0B]) and 3 or 1)        -- MIXER: lit while the knobs are the mixer
 end
 
 -- Once a second, one clip slot: its State property must agree with the matrix's HasClip. Three disagreements in a row = the
@@ -1774,7 +1861,8 @@ function ForceLink.HandleTimer()
     for k = 0, 7 do                                   -- value view ended: back to the name
         if valueUntil[k] and valueUntil[k] < ticks and not touched[k] then valueUntil[k] = nil; showQLink(knobQ(k)) end
     end
-    if ticks % 16 == 0 then for k = 0, 7 do showQLink(knobQ(k)) end end -- and the OLEDs every 4 s
+    if ticks % 16 == 0 then mixer.shown = {}; for k = 0, 7 do showQLink(knobQ(k)) end end -- and the OLEDs every 4 s
+    if mixer.on then for k = 0, 7 do mixer.show(k) end end   -- changes made on the MPC, or the window moved (sent if changed)
     recLed()
     paintAll()
 end
@@ -1875,6 +1963,8 @@ function ForceLink.OnUnload()
     for k in pairs(scriptNotes) do dev.mappings.script.RemoveNoteToScript(k // 128, k % 128) end
     scriptNotes = {}
     local sm = dev.mappings.script
+    if mixer.on and sm.RemoveCCToScript then for k = 0, 7 do sm.RemoveCCToScript(0, 0x10 + k) end end
+    mixer.on, mixer.shown = false, {}
     if sm.RemoveCCToScript then sm.RemoveCCToScript(0, 0x64) end
     if sm.SetHandleSysex then sm.SetHandleSysex(false) end
     call(dev.mappings.controlSurface.qlinks.SetQLinkFineAdjust, false)

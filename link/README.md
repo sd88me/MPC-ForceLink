@@ -35,7 +35,8 @@ Script features: MATRIX (8x8 clip window, colours, launch, row launch, arrows), 
 bank layout; other tracks plain notes in the Live III's scale), STEP SEQ (32 steps from the clip's real notes; lane and
 level pads played by flsurf; entering it launches the clip while MPC plays, or arms it for the next PLAY), plugins with
 the 16-pad drum layout patch treated as drum tracks, SHIFT + lower buttons 7 / 8 (in STEP SEQ also UP / DOWN) = octave on melodic tracks, SHIFT + STEP SEQ = this plugin track drum / melodic, a single record arm follows the Force's track pick in NOTE / STEP SEQ, Q-links on
-the OLEDs drawn like the real Force, KNOBS bank 1-8 / 9-16, PLAY / REC. Status and next steps: `HANDOFF_LINK.md`; device tests:
+the OLEDs drawn like the real Force, KNOBS bank 1-8 / 9-16, MIXER = the knobs set
+volume / pan / sends 1-4 of the 8 tracks in the window (KNOBS picks which; SHIFT = fine), PLAY / REC. Status and next steps: `HANDOFF_LINK.md`; device tests:
 `../docs/DEVICE_TESTS.md`.
 
 Offline tests: `script/test_forcelink.lua` (mock API), `../force-link/flsurf_test.c`, `combo_test.c`,
