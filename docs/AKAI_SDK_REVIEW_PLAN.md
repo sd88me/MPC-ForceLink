@@ -126,6 +126,14 @@ level pads sound at 16 levels. Check that the matrix column count follows added 
 - `ui.popups.ShowInfoPopup` for errors that need reading (Clip Bridge missing, wrong MPC build) instead of a short TUI message.
 - Launcher tile "Force Link on/off" (3.11 Launchers) running `link/live3/link.sh`; see section 1.
 
+## 4b. MIXER knob page (built and device-tested 2026-12-16)
+
+MIXER turns the 8 knobs into volume / pan / sends 1-4 of the window's 8 tracks (Akai's `normalTracks[i]` properties);
+KNOBS picks the parameter, SHIFT = fine, MIXER again = Q-links. Device test on the Live III (MPC 3.11.0.12) with the
+Force linked over USB: name view, value view and volume change, KNOBS to pan with SHIFT, and back to Q-links all passed;
+no errors in MPC's log. Not yet tried: sends, scrolling the window while the page is on, and a disconnect / reconnect
+with the page on.
+
 ## 5. Decisions for the owner
 
 1. Is moving the Live III to 3.11 for force-link fine (the signed 3.10 build stays available)?
